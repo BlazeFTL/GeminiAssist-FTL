@@ -5,6 +5,7 @@
 - File picker honours the page's accept types and multiple selection.
 - Registers the app as a digital assistant (Settings > Default digital assistant app, home long-press).
 - Serves static *.gstatic.com files from a persistent disk cache and drops analytics requests.
+- Back closes an open sidebar, menu or dialog first, and only then goes back or leaves the app.
 Fails loudly when an anchor is missing, so upstream changes never go unnoticed.
 """
 import re
@@ -439,6 +440,53 @@ s = replace_once(
     protected void onDestroy() {
 """,
 )
+# Back: close the sidebar, menus and dialogs before going back or leaving the app
+BACK_JS = (
+    "(function(){"
+    "function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);"
+    "return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}"
+    "var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,"
+    ".mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');"
+    "for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}"
+    "if(window.matchMedia('(max-width: 840px)').matches){"
+    "var d=document.querySelector('.mat-drawer-opened');"
+    "if(d&&v(d)){"
+    "var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i]')"
+    "||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"]');"
+    "if(x){x.click();return true;}}}"
+    "return false;})()"
+)
+back_js_java = BACK_JS.replace("\\", "\\\\").replace('"', '\\"')
+
+s = replace_once(
+    s,
+    """                    if (chatWebView.canGoBack() && !chatWebView.getUrl().equals("about:blank")) {
+                        chatWebView.goBack();
+                    } else {
+                        finish();
+                    }
+                    return true;
+""",
+    "                    handleBack();\n"
+    "                    return true;\n",
+)
+s = replace_once(
+    s,
+    "    @Override\n    public boolean onKeyDown(int keyCode, KeyEvent event) {\n",
+    "    //Back closes the open sidebar, menu or dialog first. Otherwise it goes back in history, then leaves.\n"
+    "    private void handleBack() {\n"
+    "        chatWebView.evaluateJavascript(\"" + back_js_java + "\", value -> {\n"
+    "            if (\"true\".equals(value)) return;\n"
+    "            if (chatWebView.canGoBack() && !\"about:blank\".equals(chatWebView.getUrl())) {\n"
+    "                chatWebView.goBack();\n"
+    "            } else {\n"
+    "                finish();\n"
+    "            }\n"
+    "        });\n"
+    "    }\n\n"
+    "    @Override\n    public boolean onKeyDown(int keyCode, KeyEvent event) {\n",
+)
+
 java.write_text(s, encoding="utf-8")
 
 # Manifest: selectable in Settings > Default digital assistant app
