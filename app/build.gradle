@@ -10,17 +10,30 @@ android {
         applicationId "io.github.acidefluorhydrique.geminiassist"
         minSdk 21
         targetSdk 35
-        versionCode 6
-        versionName "1.5"
+        versionCode 10000  //major * 10000 + minor * 100 + patch, kept in sync with versionName by the Build APK workflow
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        //Fixed key from the repository secrets. Every build is then signed by the same key and installs over the last one.
+        //Without KEYSTORE_FILE (local builds) Gradle uses its own debug key.
+        ci {
+            def keystore = System.getenv("KEYSTORE_FILE")
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         debug {
-            //Installs next to the release build (F-Droid, GitHub) instead of replacing it
-            applicationIdSuffix ".debug"
-            versionNameSuffix "-debug"
+            if (System.getenv("KEYSTORE_FILE")) signingConfig signingConfigs.ci
         }
         release {
+            if (System.getenv("KEYSTORE_FILE")) signingConfig signingConfigs.ci
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -42,6 +55,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.core:core:1.13.1'  //FileProvider for camera capture
     implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'com.github.woheller69:FreeDroidWarn:V1.12'
 }

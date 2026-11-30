@@ -54,7 +54,7 @@ It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist
 
 To use it as your assistant, go to **Settings > Apps > Default apps > Digital assistant app** and choose **Gemini-Lite**. The exact path differs between phones.
 
-> Already have geminiAssist? Both use the same app ID. If Android refuses to install over it, uninstall geminiAssist first and sign in again.
+> Already have geminiAssist or an older Gemini-Lite? Uninstall it once and sign in again. Older builds were signed with a different key each time, so Android refuses to update them. From v1.0.0 on, every update installs over the last one.
 
 ## Questions
 
@@ -100,75 +100,77 @@ Open **Settings > Apps > Gemini-Lite > Storage** and clear storage. This signs y
 
 ## How it is made
 
-<img src="docs/images/how-it-works.png" alt="Original app, then our changes, then the Gemini-Lite APK." width="100%">
-
-This repository does not hold a copy of the app's code. Every build, GitHub downloads the latest geminiAssist, applies two patch scripts, builds the APK and publishes it on the Releases page.
+Gemini-Lite started as a patched copy of [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist) and is now its own project. The code in this repository is the app. GitHub Actions builds the APK and publishes it on the Releases page.
 
 <details>
 <summary><b>For developers</b></summary>
 <br>
 
-### What the patches do
+### What differs from geminiAssist
 
-`patch.py`
-
-- Removes the URL allowlist, request interception and HTTPS-only rule. All URLs are allowed.
-- Removes the hand button, swipe-to-hide, drag-and-snap logic, button drawables and the long-press "Reset chat" action.
-- Removes the link long-press "copy blocked URL" behaviour. Image long-press and saving are unchanged.
-- Applies the user agent at startup so Google sign-in works without a toggle. Keeps the mobile user agent and strips only the WebView markers (`; wv` and `Version/x.x`), so Gemini keeps its mobile layout.
-- Injects `assets/element_blocker.js` at document start on the Gemini origin.
-- Renames the app to **Gemini-Lite** in every locale that defines `app_name`, replaces the launcher icons (legacy, adaptive foreground, monochrome, Play Store) and sets the adaptive background to white.
-- Removes `applicationIdSuffix` and `versionNameSuffix`, so the application ID stays the same.
-- Fails the build if an anchor or leftover reference is found, so upstream changes never go unnoticed.
-
-`patch2.py`
-
-- **System bars:** colours them from the page background (`#FAF9F9` light, `#000000` dark) and sets icon contrast to match. `assets/theme_sync.js` reports the page colour on every theme switch. The last colour per system theme is saved, so the bars are right before the page loads.
-- **File picker:** uses `FileChooserParams.createIntent()`, so accept types and `multiple` are honoured. Results are read with `parseResult`.
+- All URLs are allowed. The allowlist, request interception and HTTPS-only rule are gone, and so are the hand button, swipe-to-hide and the long-press "Reset chat" action.
+- The user agent is applied at startup so Google sign-in works. It keeps the mobile layout and strips only the WebView markers (`; wv` and `Version/x.x`).
+- `assets/element_blocker.js` is injected at document start on the Gemini origin.
+- The app is named **Gemini-Lite** and has its own launcher icons (legacy, adaptive, themed). The application ID is unchanged.
+- **System bars:** coloured from the page background (`#FAF9F9` light, `#000000` dark), with matching icon contrast. `assets/theme_sync.js` reports the page colour on every theme switch. The last colour per system theme is saved, so the bars are right before the page loads.
+- **File picker:** the intent carries every accept type the page asks for and allows multi-select when the page does. Results are read from both `getData()` and `ClipData`, because `parseResult()` ignores `ClipData` and a multi selection would come back empty.
+- **Camera:** when the page asks for a capture (`<input capture>`), the system camera opens (video or sound recorder for `video/*` or `audio/*`). The photo is written to `cache/captures/` through a `FileProvider`. The app declares no `CAMERA` permission, which keeps the camera app's own permission flow working. If no camera app can start, the file picker opens instead.
 - **Digital assistant:** `MainActivity` handles `android.intent.action.ASSIST`. When opened that way, the prompt box is focused.
-- **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. Each frame also registers with the app at load, so a `blob:` download that reaches the app is read by the frame on that blob's origin. The app strips MIME parameters (`image/svg+xml;charset=utf-8` becomes `image/svg+xml`), saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
-- **Static file cache:** `assets/AssetCache.java` serves scripts, styles, fonts, images, JSON and WASM from `*.gstatic.com` from a disk cache (`cache/asset-cache`, 256 MB, least recently used removed first). Files are kept for the server's `max-age`, at most 30 days. Non-cacheable files pass straight through, and the WebView loads the request itself if anything fails. Requests to Google Tag Manager, Google Analytics and ad domains are dropped. The page, API calls and all other hosts are untouched.
+- **Back:** closes an open sidebar, menu or dialog first, then goes back in history, then leaves the app.
+- **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. The app strips MIME parameters, saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
+- **Static file cache:** `AssetCache.java` serves scripts, styles, fonts, images, JSON and WASM from `*.gstatic.com` from a disk cache (`cache/asset-cache`, 256 MB, least recently used removed first). Files are kept for the server's `max-age`, at most 30 days. Requests to Google Tag Manager, Google Analytics and ad domains are dropped. The page, API calls and all other hosts are untouched.
 
 ### Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `patch.py` | Main changes to an upstream checkout. |
-| `patch2.py` | Second set of changes. Run after `patch.py`. |
-| `assets/AssetCache.java` | Static file cache and tracker blocker. |
-| `assets/element_blocker.js` | Element Blocker, injected into the page. |
-| `assets/download_capture.js` | Reads `blob:` and `data:` downloads inside the page frame. |
-| `assets/theme_sync.js` | Reports the page colour for the system bars. |
-| `assets/res/` | Icon resources copied into `app/src/main/res/`. |
-| `assets/ic_launcher-playstore.png` | Source icon, 512x512. |
+| `app/src/main/java/.../MainActivity.java` | The app: WebView, file picker, camera, downloads, system bars. |
+| `app/src/main/java/.../AssetCache.java` | Static file cache and tracker blocker. |
+| `app/src/main/assets/` | Scripts injected into the page: `element_blocker.js`, `download_capture.js`, `theme_sync.js`. |
+| `app/build.gradle` | Version and signing. |
 | `docs/images/` | Images used by this README. |
-| `.github/workflows/BuildFork.yml` | Clones upstream, patches, builds and releases. |
-| `.github/workflows/SyncUpstream.yml` | Merges upstream into this repository. |
+| `.github/workflows/BuildFork.yml` | Builds, signs and releases the APK. |
 
-### Build
+### Versions
 
-The workflow runs on every push to `main` and manually from the Actions tab. It builds only when the upstream commit, `patch.py`, `patch2.py` or anything in `assets/` changed since the last release. Run it manually with **force** to rebuild. Manual runs publish a release only when **release** is enabled.
+Versions are `major.minor.patch`, starting at `1.0.0`. The patch counts up to 9, then the minor goes up and the patch resets: `1.0.9` is followed by `1.1.0`, and `1.9.9` by `2.0.0`. The build number (`versionCode`) is `major * 10000 + minor * 100 + patch`. The workflow keeps it in sync with `versionName` in `app/build.gradle`.
 
-Keep README images out of `assets/`. Files there change the build hash and trigger a rebuild.
+### Build and release
 
-### Sync
+The workflow runs on every push to `main` and builds the APK as a workflow artifact. To publish a release, open **Actions > Build APK > Run workflow** and tick:
 
-`SyncUpstream.yml` merges upstream `main` into this repository every 12 hours and on manual run. On conflict, `README.md` and `.github/` keep this repository's version. Sync commits do not trigger a build.
+- **Create a release** to publish the APK on the Releases page under the tag `v<version>`. The notes list the commit messages since the previous release.
+- **Bump the version** (with **Create a release**) to move to the next version first. The workflow builds, then commits the new version to `app/build.gradle` as `Release v<version>`.
 
-### Patch locally
+Without **Bump the version**, a release reuses the current version and replaces the existing release for it.
+
+### Signing
+
+Android installs an update only when it is signed by the same key as the installed app. Runners are new machines on every run, so a build without a stored key gets a new throwaway key each time. The workflow therefore signs with a fixed key from four repository secrets (**Settings > Secrets and variables > Actions**) and fails if one is missing or if the APK still carries the debug key.
+
+| Secret | Value |
+| --- | --- |
+| `KEYSTORE_BASE64` | The keystore file, base64 encoded. |
+| `KEYSTORE_PASSWORD` | Keystore password. |
+| `KEY_ALIAS` | Key alias. |
+| `KEY_PASSWORD` | Key password. |
+
+Create the keystore once and keep a backup. If the key is lost, every user has to uninstall before they can update.
 
 ```
-git clone https://github.com/AcideFluorhydrique/geminiAssist upstream
-python3 patch.py upstream
-python3 patch2.py upstream
-cd upstream && ./gradlew assembleDebug
+keytool -genkeypair -v -keystore gemini-lite.jks -alias gemini-lite -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 gemini-lite.jks
 ```
 
-`patch.py` and `patch2.py` are not idempotent. Run them on a fresh checkout only.
+The workflow log prints the certificate SHA-256 of every build. It stays the same from build to build.
 
-### Update the icon
+### Build locally
 
-Replace the files in `assets/`. The workflow detects the change and builds again.
+```
+./gradlew assembleDebug
+```
+
+Without the `KEYSTORE_*` environment variables Gradle signs with its own debug key, so local builds do not update release builds.
 
 ### Images
 

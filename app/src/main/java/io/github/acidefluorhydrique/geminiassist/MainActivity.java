@@ -14,22 +14,17 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 package io.github.acidefluorhydrique.geminiassist;
 
 import static android.webkit.WebView.HitTestResult.IMAGE_TYPE;
-import static android.webkit.WebView.HitTestResult.SRC_ANCHOR_TYPE;
-import static android.webkit.WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
 
@@ -37,18 +32,12 @@ import android.media.MediaScannerConnection;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Message;
-import android.preference.PreferenceManager;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.view.ContextMenu;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
@@ -58,22 +47,19 @@ import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
-import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.ImageButton;
 import android.widget.Toast;
 import android.webkit.ValueCallback;
 import android.net.Uri;
 
+import androidx.core.content.FileProvider;
 import androidx.webkit.URLUtilCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import org.json.JSONObject;
-import org.woheller69.freeDroidWarn.FreeDroidWarn;
 
 
 import java.io.File;
@@ -89,24 +75,40 @@ import java.util.Locale;
 public class MainActivity extends Activity {
 
     private WebView chatWebView = null;
-    private ImageButton restrictedButton = null;
     private WebSettings chatWebSettings = null;
     private CookieManager chatCookieManager = null;
     private final Context context = this;
-    private SwipeTouchListener swipeTouchListener;
     private String TAG ="geminiAssist";
     private String urlToLoad = "https://gemini.google.com/";
-    private static boolean restricted = true;
-    private boolean buttonDragging = false;  //the user is moving the button, do not snap it back on layout
-
-    private static final ArrayList<String> allowedDomains = new ArrayList<String>();
+    private static final String THEME_JS_OBJECT = "geminiLiteTheme";
+    private AssetCache assetCache;
+    private boolean focusPromptPending = false;  //opened as the digital assistant, focus the prompt once the page is ready
+    private final android.os.Handler barHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable barSampler = this::sampleBars;
+    private android.graphics.Bitmap barPixel;
+    private boolean barSampling = false;
+    private int pageColor = 0xFFFAF9F9;
+    private int lastStatusColor = 0;
+    private int lastNavColor = 0;
+    private int lastLight = -1;
+    private int barTargetStatus = 0;
+    private int barTargetNav = 0;
+    private long barDeadline = 0;
+    private boolean barLoop = false;
 
     private ValueCallback<Uri[]> mUploadMessage;
     private final static int FILE_CHOOSER_REQUEST_CODE = 1;
+    private final static int CAPTURE_REQUEST_CODE = 2;
+    private File captureFile;  //file the camera app writes to, for <input capture>
+    private Uri captureUri;
     private final static int STORAGE_PERMISSION_REQUEST_CODE = 101;
 
     private static final String GEMINI_ORIGIN = "https://gemini.google.com";
     private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";
+    //A generated file can be made by a frame on another origin. Any frame may load the script and post, but the
+    //script only acts inside the Gemini page and onFrameMessage() checks the page again.
+    private static final java.util.Set<String> FRAME_ORIGINS = Collections.singleton("*");
+    private final java.util.Map<String, androidx.webkit.JavaScriptReplyProxy> frameProxies = new java.util.HashMap<>();  //frame origin -> frame
 
     private android.webkit.PermissionRequest pendingPermissionRequest;  //waits for the RECORD_AUDIO runtime permission
     private String[] pendingBlobDownload;  //url, filename, mimetype waiting for the storage permission
@@ -114,85 +116,31 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         if (chatCookieManager!=null) chatCookieManager.flush();
-        swipeTouchListener = null;
         super.onPause();
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-
-        if (restricted) restrictedButton.setImageDrawable(getDrawable(R.drawable.restricted));
-        else restrictedButton.setImageDrawable(getDrawable(R.drawable.unrestricted));
-
-        restrictedButton.setOnClickListener(v -> {
-            restricted = !restricted;
-            PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean("restricted", restricted).apply();
-            if (restricted) {
-                restrictedButton.setImageDrawable(getDrawable(R.drawable.restricted));
-                Toast.makeText(context,R.string.urls_restricted,Toast.LENGTH_SHORT).show();
-            }
-            else {
-                restrictedButton.setImageDrawable(getDrawable(R.drawable.unrestricted));
-                Toast.makeText(context,R.string.all_urls,Toast.LENGTH_SHORT).show();
-            }
-            chatWebView.reload();
-        });
-
-        restrictedButton.setOnLongClickListener(v -> {
-            new AlertDialog.Builder(context)
-                    .setTitle(R.string.reset_chat)
-                    .setMessage(R.string.reset_chat_confirm)
-                    .setPositiveButton(R.string.dialog_OK_button, (dialog, which) -> {
-                        resetChat();
-                        Toast.makeText(context, R.string.reset_chat_done, Toast.LENGTH_SHORT).show();
-                    })
-                    .setNegativeButton(R.string.dialog_NO_button, null)
-                    .show();
-            return true;
-        });
-
-        swipeTouchListener = new SwipeTouchListener(context) {
-            public void onSwipeBottom() {
-                if (!chatWebView.canScrollVertically(0)) {
-                    setButtonHidden(false);
-                }
-            }
-            public void onSwipeTop(){
-                    setButtonHidden(true);
-            }
-        };
-
-        chatWebView.setOnTouchListener(swipeTouchListener);
-    }
-
-    @Override
     protected void onCreate(Bundle savedInstanceState) {
-        //Remember the last mode and whether the button was hidden; a fresh install starts restricted
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
-        restricted = prefs.getBoolean("restricted", true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             setTheme(android.R.style.Theme_DeviceDefault_DayNight);
         }
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
         //Create the WebView
         chatWebView = findViewById(R.id.chatWebView);
+        assetCache = new AssetCache(getApplicationContext());
+        pageColor = savedBarColor();
+        chatWebView.setBackgroundColor(pageColor);
+        applySystemBars(pageColor, navFor(pageColor));
         registerForContextMenu(chatWebView);
-        restrictedButton = findViewById(R.id.restricted);
-        makeButtonDraggable();
-        if (prefs.getBoolean("buttonHidden", false)) restrictedButton.setVisibility(View.GONE);
 
         //Set cookie options
         chatCookieManager = CookieManager.getInstance();
         chatCookieManager.setAcceptCookie(true);
         chatCookieManager.setAcceptThirdPartyCookies(chatWebView, false);
 
-        //Restrict what gets loaded
-        initURLs();
         registerForContextMenu(chatWebView);
 
         chatWebView.setWebChromeClient(new WebChromeClient(){
@@ -208,17 +156,19 @@ public class MainActivity extends Activity {
             @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 //ACTION_GET_CONTENT grants access to the picked file, no storage permission needed
-                if (mUploadMessage != null) {
-                    mUploadMessage.onReceiveValue(null);
-                    mUploadMessage = null;
-                }
-
+                finishUpload(null);
                 mUploadMessage = filePathCallback;
+                Log.d(TAG, "[onShowFileChooser] mode=" + fileChooserParams.getMode() + " capture=" + fileChooserParams.isCaptureEnabled()
+                        + " accept=" + java.util.Arrays.toString(fileChooserParams.getAcceptTypes()));
 
-                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, FILE_CHOOSER_REQUEST_CODE);
+                //The page asked for the camera (<input capture>). createIntent() cannot do that and opens the file picker.
+                if (fileChooserParams.isCaptureEnabled() && startCapture(fileChooserParams.getAcceptTypes())) return true;
+
+                try {
+                    startActivityForResult(pickerIntent(fileChooserParams), FILE_CHOOSER_REQUEST_CODE);
+                } catch (android.content.ActivityNotFoundException e) {
+                    finishUpload(null);
+                }
                 return true;
             }
 
@@ -245,43 +195,20 @@ public class MainActivity extends Activity {
         });  //needed to share link
 
         chatWebView.setWebViewClient(new WebViewClient() {
-            //Keep these in sync!
+            //Static Gemini files come from the disk cache, analytics requests are dropped
             @Override
-            public WebResourceResponse shouldInterceptRequest(final WebView view, WebResourceRequest request) {
-                if (!restricted) return null;
-
-                if (request.getUrl().toString().equals("about:blank")) {
-                    return null;
-                }
-                if (!request.getUrl().toString().startsWith("https://")) {
-                    Log.d(TAG, "[shouldInterceptRequest][NON-HTTPS] Blocked access to " + request.getUrl().toString());
-                    return new WebResourceResponse("text/javascript", "UTF-8", null); //Deny URLs that aren't HTTPS
-                }
-                if (!isAllowed(request.getUrl().getHost())) {
-                    Log.d(TAG, "[shouldInterceptRequest][NOT ON ALLOWLIST] Blocked access to " + request.getUrl().getHost());
-                    return new WebResourceResponse("text/javascript", "UTF-8", null); //Deny URLs not on ALLOWLIST
-                }
-                return null;
+            public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return assetCache.intercept(request);
             }
 
             @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (!restricted) return false;
-
-                if (request.getUrl().toString().equals("about:blank")) {
-                    return false;
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                scheduleBarSample();
+                if (focusPromptPending) {
+                    focusPromptPending = false;
+                    focusPrompt();
                 }
-                if (!request.getUrl().toString().startsWith("https://")) {
-                    if (isLinkTap(request)) return openInBrowser(request.getUrl());
-                    Log.d(TAG, "[shouldOverrideUrlLoading][NON-HTTPS] Blocked access to " + request.getUrl().toString());
-                    return true; //Deny URLs that aren't HTTPS
-                }
-                if (!isAllowed(request.getUrl().getHost())) {
-                    if (isLinkTap(request)) return openInBrowser(request.getUrl());
-                    Log.d(TAG, "[shouldOverrideUrlLoading][NOT ON ALLOWLIST] Blocked access to " + request.getUrl().getHost());
-                    return true; //Deny URLs not on ALLOWLIST
-                }
-                return false;
             }
 
             //WebResourceError is API 23+, and the framework only calls this overload on API 23+
@@ -295,6 +222,10 @@ public class MainActivity extends Activity {
         });
 
         chatWebView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+            if (url.startsWith("data:")) {  //DownloadManager only handles http(s)
+                downloadDataUrl(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
+                return;
+            }
             if (url.startsWith("blob:")) {  //DownloadManager only handles http(s), e.g. generated images are blobs
                 downloadBlob(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);
                 return;
@@ -318,14 +249,35 @@ public class MainActivity extends Activity {
 
         //Bridge used by downloadBlob(). Only the Gemini origin can post to it, even in unrestricted mode.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
-                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> onBlobReceived(message.getData()));
+            WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, FRAME_ORIGINS,
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) ->
+                            onFrameMessage(view, message.getData(), sourceOrigin, replyProxy));
+        }
+        //Downloads started by the page (blob: or data: links) are read inside the frame that made them
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(chatWebView, readAsset("download_capture.js"), FRAME_ORIGINS);
         }
         //Pages often revoke a blob URL right after starting the download, before downloadBlob() can read it
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(chatWebView,
                     "(function(){var revoke=URL.revokeObjectURL;" +
                     "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();",
+                    Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //Element blocker button next to the profile icon
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(chatWebView, readAsset("element_blocker.js"),
+                    Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //System bars follow the page colour, which Gemini switches between light and dark itself
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addWebMessageListener(chatWebView, THEME_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> onPageColor(message.getData()));
+            WebViewCompat.addDocumentStartJavaScript(chatWebView, readAsset("theme_sync.js"),
                     Collections.singleton(GEMINI_ORIGIN));
         }
 
@@ -348,14 +300,287 @@ public class MainActivity extends Activity {
         chatWebSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
         //Load ChatGPT
+        focusPromptPending = isAssistIntent(getIntent());
         chatWebView.loadUrl(urlToLoad);
-        FreeDroidWarn.showWarningOnUpgrade(this, BuildConfig.VERSION_CODE);
-        if (GithubStar.shouldShowStarDialog(this)) GithubStar.starDialog(this,"https://github.com/acidefluorhydrique/geminiAssist");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (isAssistIntent(intent) && chatWebView != null) focusPrompt();
+    }
+
+    private static boolean isAssistIntent(Intent intent) {
+        return intent != null && Intent.ACTION_ASSIST.equals(intent.getAction());
+    }
+
+    //Opened from the home long-press: put the cursor in the prompt box, the page may still be rendering
+    private void focusPrompt() {
+        chatWebView.evaluateJavascript("(function(){var n=0;(function t(){"
+                + "var e=document.querySelector('rich-textarea .ql-editor,.ql-editor,textarea');"
+                + "if(e){e.focus();return;}if(++n<60)setTimeout(t,250);})();})();", null);
+    }
+
+    private boolean isNight() {
+        return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    //Last page colour per system theme, so the bars are right before the page has loaded
+    private int savedBarColor() {
+        boolean night = isNight();
+        return getSharedPreferences("gemini_lite", MODE_PRIVATE)
+                .getInt(night ? "bar_dark" : "bar_light", night ? 0xFF000000 : 0xFFFAF9F9);
+    }
+
+    private void onPageColor(String css) {
+        int color = parseCssColor(css);
+        if (color == 0) return;
+        pageColor = color;
+        if (chatWebView != null) chatWebView.setBackgroundColor(color);
+        getSharedPreferences("gemini_lite", MODE_PRIVATE).edit()
+                .putInt(isNight() ? "bar_dark" : "bar_light", color).apply();
+        applySystemBars(color, navFor(color));
+        scheduleBarSample();
+    }
+
+    private static int parseCssColor(String css) {
+        if (css == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("rgba?\\(\\s*(\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:[,/\\s]+([\\d.]+))?\\s*\\)").matcher(css);
+        if (!m.find()) return 0;
+        try {
+            if (m.group(4) != null && Float.parseFloat(m.group(4)) < 0.5f) return 0;  //transparent
+            return 0xFF000000 | ((Integer.parseInt(m.group(1)) & 0xFF) << 16)
+                    | ((Integer.parseInt(m.group(2)) & 0xFF) << 8) | (Integer.parseInt(m.group(3)) & 0xFF);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static boolean isLight(int color) {
+        return (android.graphics.Color.red(color) * 299 + android.graphics.Color.green(color) * 587
+                + android.graphics.Color.blue(color) * 114) / 1000 > 140;
+    }
+
+    private static int navFor(int page) {
+        return isLight(page) ? 0xFFF0F4F9 : 0xFF1E1F20;
+    }
+
+    private static boolean differs(int a, int b) {
+        return Math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) >= 4
+                || Math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) >= 4
+                || Math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b)) >= 4;
+    }
+
+    private void scheduleBarSample() {
+        barDeadline = android.os.SystemClock.uptimeMillis() + 1000;
+        if (barLoop) return;
+        barLoop = true;
+        barHandler.post(barSampler);
+    }
+
+    private static int lum(int c) {
+        return android.graphics.Color.red(c) * 299 + android.graphics.Color.green(c) * 587 + android.graphics.Color.blue(c) * 114;
+    }
+
+    private static int approach(int cur, int target) {
+        if (cur == 0 || cur == target) return target;
+        int out = 0xFF000000;
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            int c = (cur >> shift) & 0xFF;
+            int t = (target >> shift) & 0xFF;
+            int d = t - c;
+            out |= (Math.abs(d) <= 2 ? t : c + d / 2) << shift;
+        }
+        return out;
+    }
+
+    private static int dimmed(int base, int top, int page) {
+        int out = 0xFF000000;
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            float f = Math.min(1f, ((top >> shift) & 0xFF) / (float) Math.max(1, (page >> shift) & 0xFF));
+            out |= Math.round(((base >> shift) & 0xFF) * f) << shift;
+        }
+        return out;
+    }
+
+    private void barStep(int targetStatus, int targetNav) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (targetStatus != barTargetStatus || targetNav != barTargetNav) {
+            barTargetStatus = targetStatus;
+            barTargetNav = targetNav;
+            barDeadline = Math.max(barDeadline, now + 400);
+        }
+        int status = approach(lastStatusColor, targetStatus);
+        int nav = approach(lastNavColor, targetNav);
+        applySystemBars(status, nav);
+        barSampling = false;
+        if (now < barDeadline || status != targetStatus || nav != targetNav) {
+            barHandler.postDelayed(barSampler, 24);
+        } else {
+            barLoop = false;
+        }
+    }
+
+    private interface PixelListener {
+        void onPixel(int color);
+    }
+
+    private void samplePixel(int x, int y, PixelListener listener) {
+        try {
+            android.view.PixelCopy.request(getWindow(), new Rect(x, y, x + 1, y + 1), barPixel,
+                    result -> listener.onPixel(result == android.view.PixelCopy.SUCCESS
+                            ? (barPixel.getPixel(0, 0) | 0xFF000000) : 0),
+                    barHandler);
+        } catch (IllegalArgumentException e) {
+            listener.onPixel(0);
+        }
+    }
+
+    private void sampleBars() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || chatWebView == null
+                || !chatWebView.isShown() || chatWebView.getWidth() < 16 || chatWebView.getHeight() < 16) {
+            barLoop = false;
+            return;
+        }
+        if (barSampling) {
+            barHandler.postDelayed(barSampler, 24);
+            return;
+        }
+        if (barPixel == null) barPixel = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+        int[] loc = new int[2];
+        chatWebView.getLocationInWindow(loc);
+        final int x = loc[0] + 6;
+        final int topY = loc[1] + 3;
+        final int bottomY = loc[1] + chatWebView.getHeight() - 3;
+        barSampling = true;
+        samplePixel(x, topY, top -> {
+            if (top == 0) {
+                barSampling = false;
+                barLoop = false;
+                return;
+            }
+            if (!differs(top, pageColor)) {
+                barStep(pageColor, navFor(pageColor));
+                return;
+            }
+            samplePixel(x, bottomY, bottom -> {
+                int estimate = dimmed(navFor(pageColor), top, pageColor);
+                barStep(top, bottom != 0 && lum(bottom) > lum(estimate) ? bottom : estimate);
+            });
+        });
+    }
+
+    private static final class BarsBackground extends android.graphics.drawable.Drawable {
+        private final View root;
+        private final int top;
+        private final int bottom;
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+
+        BarsBackground(View root, int top, int bottom) {
+            this.root = root;
+            this.top = top;
+            this.bottom = bottom;
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas) {
+            Rect b = getBounds();
+            int inset = root == null ? 0 : root.getPaddingBottom();
+            paint.setColor(top);
+            canvas.drawRect(b.left, b.top, b.right, b.bottom - inset, paint);
+            paint.setColor(bottom);
+            canvas.drawRect(b.left, b.bottom - inset, b.right, b.bottom, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.OPAQUE;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBars(int status, int nav) {
+        if (status == lastStatusColor && nav == lastNavColor) return;
+        lastStatusColor = status;
+        lastNavColor = nav;
+        int light = (isLight(status) ? 1 : 0) | (isLight(nav) ? 2 : 0);
+        boolean appearanceChanged = light != lastLight;
+        lastLight = light;
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setBackgroundDrawable(new BarsBackground(chatWebView == null ? null : (View) chatWebView.getParent(), status, nav));
+        window.setStatusBarColor(status);
+        window.setNavigationBarColor(nav);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.setNavigationBarContrastEnforced(false);
+
+        if (!appearanceChanged) return;
+        boolean lightStatus = isLight(status);
+        boolean lightNav = isLight(nav);
+        View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.view.WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int s = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                int n = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(lightStatus ? s : 0, s);
+                controller.setSystemBarsAppearance(lightNav ? n : 0, n);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            int flags = decor.getSystemUiVisibility();
+            flags = lightStatus ? flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                flags = lightNav ? flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) scheduleBarSample();
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_UP) scheduleBarSample();
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        scheduleBarSample();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+    }
+
+    //Back closes the open sidebar, menu or dialog first. Otherwise it goes back in history, then leaves.
+    private void handleBack() {
+        chatWebView.evaluateJavascript("(function(){function v(e){var r=e.getBoundingClientRect(),c=getComputedStyle(e);return r.width>0&&r.height>0&&c.visibility!=='hidden'&&c.display!=='none';}var b=document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown,.mat-sidenav-backdrop.mat-drawer-shown,.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');for(var i=b.length-1;i>=0;i--){if(v(b[i])){b[i].click();return true;}}if(window.matchMedia('(max-width: 840px)').matches){var d=document.querySelector('.mat-drawer-opened');if(d&&v(d)){var x=d.querySelector('button[aria-label*=\"lose\" i],button[aria-label*=\"ollapse\" i]')||document.querySelector('[data-test-id=\"side-nav-menu-button\"],button[aria-label=\"Main menu\"]');if(x){x.click();return true;}}}return false;})()", value -> {
+            if ("true".equals(value)) return;
+            if (chatWebView.canGoBack() && !"about:blank".equals(chatWebView.getUrl())) {
+                chatWebView.goBack();
+            } else {
+                finish();
+            }
+        });
     }
 
     @Override
@@ -364,155 +589,41 @@ public class MainActivity extends Activity {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BACK:
-                    if (chatWebView.canGoBack() && !chatWebView.getUrl().equals("about:blank")) {
-                        chatWebView.goBack();
-                    } else {
-                        finish();
-                    }
+                    handleBack();
                     return true;
             }
         }
         return super.onKeyDown(keyCode, event);
     }
 
-    public void resetChat()  {
-
-        chatWebView.clearCache(true);
-        chatWebView.clearFormData();
-        chatWebView.clearHistory();
-        chatWebView.clearMatches();
-        chatWebView.clearSslPreferences();
-        chatCookieManager.removeSessionCookie();
-        chatCookieManager.removeAllCookie();
-        CookieManager.getInstance().removeAllCookies(null);
-        CookieManager.getInstance().flush();
-        WebStorage.getInstance().deleteAllData();
-        chatWebView.loadUrl(urlToLoad);
-
-
-    }
-
-    //Let the user move the button away from Gemini's own controls, e.g. the temporary chat button (issue #2).
-    //The position is stored as a fraction of the free space, so it survives rotation and resizing.
-    @SuppressLint("ClickableViewAccessibility")  //taps are not consumed here, the button still handles click and long click
-    private void makeButtonDraggable() {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        View parent = (View) restrictedButton.getParent();
-        int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-
-        //Re-apply after every layout: a new screen size, the system bar insets arriving (they change the
-        //padding, not the size) or the button reappearing after being hidden all reset its position
-        parent.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (!buttonDragging) placeButton(prefs.getFloat("buttonX", 1f), prefs.getFloat("buttonY", 0f));
-        });
-
-        //The button starts at the screen edge, where gesture navigation would take a drag as Back and close the app
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            restrictedButton.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                    excludeFromSystemGestures(v));
+    private String readAsset(String name) {
+        try (java.io.InputStream in = getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            return out.toString("UTF-8");
+        } catch (IOException e) {
+            Log.e(TAG, "[readAsset] " + name, e);
+            return "";
         }
-
-        restrictedButton.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX, downRawY, downX, downY;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downRawX = event.getRawX();
-                        downRawY = event.getRawY();
-                        downX = v.getX();
-                        downY = v.getY();
-                        buttonDragging = false;
-                        return false;
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = event.getRawX() - downRawX;
-                        float dy = event.getRawY() - downRawY;
-                        if (!buttonDragging && Math.hypot(dx, dy) > touchSlop) {
-                            buttonDragging = true;
-                            //Cancel the pending click and long click, the drag owns the gesture from now on
-                            MotionEvent cancel = MotionEvent.obtain(event);
-                            cancel.setAction(MotionEvent.ACTION_CANCEL);
-                            v.onTouchEvent(cancel);
-                            cancel.recycle();
-                        }
-                        if (buttonDragging) moveButton(downX + dx, downY + dy);
-                        return buttonDragging;
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (!buttonDragging) return false;
-                        buttonDragging = false;
-                        int freeX = buttonFreeWidth();
-                        int freeY = buttonFreeHeight();
-                        prefs.edit()
-                                .putFloat("buttonX", freeX > 0 ? (v.getX() - parent.getPaddingLeft()) / freeX : 1f)
-                                .putFloat("buttonY", freeY > 0 ? (v.getY() - parent.getPaddingTop()) / freeY : 0f)
-                                .apply();
-                        return true;
-                }
-                return false;
-            }
-        });
-    }
-
-    @TargetApi(Build.VERSION_CODES.Q)
-    private static void excludeFromSystemGestures(View v) {
-        v.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, v.getWidth(), v.getHeight())));
-    }
-
-    //The parent pads itself for the system bars (fitsSystemWindows), keep the button inside that padding
-    //or it ends up under the status bar
-    private int buttonFreeWidth() {
-        View parent = (View) restrictedButton.getParent();
-        return parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight() - restrictedButton.getWidth();
-    }
-
-    private int buttonFreeHeight() {
-        View parent = (View) restrictedButton.getParent();
-        return parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom() - restrictedButton.getHeight();
-    }
-
-    private void placeButton(float fractionX, float fractionY) {
-        View parent = (View) restrictedButton.getParent();
-        moveButton(parent.getPaddingLeft() + fractionX * buttonFreeWidth(), parent.getPaddingTop() + fractionY * buttonFreeHeight());
-    }
-
-    private void moveButton(float x, float y) {
-        View parent = (View) restrictedButton.getParent();
-        float minX = parent.getPaddingLeft();
-        float minY = parent.getPaddingTop();
-        restrictedButton.setX(Math.max(minX, Math.min(x, minX + buttonFreeWidth())));
-        restrictedButton.setY(Math.max(minY, Math.min(y, minY + buttonFreeHeight())));
-    }
-
-    //A navigation the user started by tapping a web link (not a redirect, script or subframe)
-    private static boolean isLinkTap(WebResourceRequest request) {
-        String scheme = request.getUrl().getScheme();
-        return request.isForMainFrame() && request.hasGesture()
-                && ("https".equals(scheme) || "http".equals(scheme));
-    }
-
-    private boolean openInBrowser(Uri url) {
-        Log.d(TAG, "[openInBrowser] " + url);
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, url));
-        } catch (ActivityNotFoundException e) {
-            Toast.makeText(context, R.string.no_app_for_link, Toast.LENGTH_SHORT).show();
-        }
-        return true;
     }
 
     //A blob URL only exists inside the page that created it, so the page reads it and posts the bytes back
     private void downloadBlob(String url, String filename, String mimetype) {
-        if (!url.startsWith("blob:" + GEMINI_ORIGIN + "/") || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            Log.w(TAG, "[downloadBlob] Unsupported blob download: " + url);
-            Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            Log.w(TAG, "[downloadBlob] WEB_MESSAGE_LISTENER not supported");
+            downloadFailed(new IOException("WebView too old, update it"));
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             pendingBlobDownload = new String[]{url, filename, mimetype};
             requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_PERMISSION_REQUEST_CODE);
+            return;
+        }
+        if (!url.startsWith("blob:" + GEMINI_ORIGIN + "/")) {  //made by another frame, only that frame can read it
+            askFrame(url, filename, mimetype);
             return;
         }
         Log.d(TAG, "[downloadBlob] " + url);
@@ -531,24 +642,114 @@ public class MainActivity extends Activity {
         chatWebView.evaluateJavascript(js, null);
     }
 
+    //Every frame registers at load, so a blob made by a frame on another origin can be read by that frame
+    private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JavaScriptReplyProxy replyProxy) {
+        if (data == null || view == null) return;
+        String page = view.getUrl();
+        if (page == null || !page.startsWith(GEMINI_ORIGIN + "/")) return;  //only frames inside the Gemini page may save files
+        if (data.startsWith("{\"hello\"")) {
+            frameProxies.put(originKey(String.valueOf(sourceOrigin)), replyProxy);
+            return;
+        }
+        onBlobReceived(data);
+    }
+
+    private static String originKey(String origin) {
+        return origin.endsWith("/") ? origin.substring(0, origin.length() - 1) : origin;
+    }
+
+    //"blob:https://host/uuid" -> "https://host", "blob:null/uuid" -> "null"
+    private static String blobOrigin(String url) {
+        String rest = url.substring(5);
+        int scheme = rest.indexOf("//");
+        int slash = rest.indexOf('/', scheme >= 0 ? scheme + 2 : 0);
+        return originKey(slash < 0 ? rest : rest.substring(0, slash));
+    }
+
+    private void askFrame(String url, String filename, String mimetype) {
+        String origin = blobOrigin(url);
+        androidx.webkit.JavaScriptReplyProxy proxy = frameProxies.get(origin);
+        if (proxy == null) {
+            Log.w(TAG, "[askFrame] no frame for " + url);
+            downloadFailed(new IOException("blob from " + origin + ", frame not reachable"));
+            return;
+        }
+        Log.d(TAG, "[askFrame] " + url);
+        try {
+            proxy.postMessage("{\"get\":" + JSONObject.quote(url)
+                    + ",\"name\":" + JSONObject.quote(filename == null ? "" : filename)
+                    + ",\"type\":" + JSONObject.quote(mimetype == null ? "" : mimetype) + "}");
+        } catch (RuntimeException e) {
+            downloadFailed(e);
+        }
+    }
+
     private void onBlobReceived(String json) {
-        new Thread(() -> {  //decoding and writing a large image would block the UI thread
+        new Thread(() -> {  //decoding and writing a large file would block the UI thread
             try {
                 JSONObject blob = new JSONObject(json);
                 if (blob.has("error")) throw new IOException(blob.getString("error"));
-                String mimetype = blob.optString("type");
                 String data = blob.getString("data");
                 byte[] bytes = Base64.decode(data.substring(data.indexOf(',') + 1), Base64.DEFAULT);
-                String filename = blobFilename(blob.optString("name"), mimetype);
-                String saved = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                        ? saveToMediaStore(bytes, filename, mimetype)
-                        : saveToDownloadsDir(bytes, filename, mimetype);
-                runOnUiThread(() -> Toast.makeText(context, getString(R.string.download_saved) + "\n" + saved, Toast.LENGTH_SHORT).show());
+                String type = blob.optString("type");
+                if (type.isEmpty() && data.startsWith("data:")) type = data.substring(5, Math.max(5, data.indexOf(';')));
+                saveDownload(bytes, blob.optString("name"), type);
             } catch (Exception e) {
-                Log.e(TAG, "[onBlobReceived] Saving blob failed", e);
-                runOnUiThread(() -> Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show());
+                downloadFailed(e);
             }
         }).start();
+    }
+
+    //DownloadManager cannot fetch data: links, so decode them here
+    private void downloadDataUrl(String url, String filename, String mimetype) {
+        new Thread(() -> {
+            try {
+                int comma = url.indexOf(',');
+                if (comma < 0) throw new IOException("bad data link");
+                String head = url.substring(5, comma);
+                String body = Uri.decode(url.substring(comma + 1));
+                byte[] bytes = head.toLowerCase(Locale.US).contains(";base64")
+                        ? Base64.decode(body, Base64.DEFAULT)
+                        : body.getBytes("UTF-8");
+                String type = mimetype == null || mimetype.isEmpty() ? head.split(";")[0] : mimetype;
+                saveDownload(bytes, filename, type);
+            } catch (Exception e) {
+                downloadFailed(e);
+            }
+        }).start();
+    }
+
+    //"image/svg+xml;charset=utf-8" -> "image/svg+xml"
+    private static String cleanMime(String mimetype) {
+        if (mimetype == null) return "";
+        int semi = mimetype.indexOf(';');
+        return (semi >= 0 ? mimetype.substring(0, semi) : mimetype).trim().toLowerCase(Locale.US);
+    }
+
+    private void saveDownload(byte[] bytes, String name, String mimetype) throws IOException {
+        String mime = cleanMime(mimetype);
+        String filename = blobFilename(name == null ? "" : name, mime);
+        String saved;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                saved = saveToMediaStore(bytes, filename, mime);
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "[saveDownload] retrying without MIME type", e);
+                saved = saveToMediaStore(bytes, filename, "");
+            }
+        } else {
+            saved = saveToDownloadsDir(bytes, filename, mime);
+        }
+        final String shown = saved;
+        runOnUiThread(() -> Toast.makeText(context, getString(R.string.download_saved) + "\n" + shown, Toast.LENGTH_SHORT).show());
+    }
+
+    private void downloadFailed(Throwable e) {
+        Log.e(TAG, "[download] failed", e);
+        String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        if (reason.length() > 90) reason = reason.substring(0, 90);
+        final String text = getString(R.string.download_failed) + ": " + reason;
+        runOnUiThread(() -> Toast.makeText(context, text, Toast.LENGTH_LONG).show());
     }
 
     private static String blobFilename(String name, String mimetype) {
@@ -557,6 +758,7 @@ public class MainActivity extends Activity {
             name = "Gemini_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         }
         String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimetype);
+        if (extension == null && "image/svg+xml".equals(mimetype)) extension = "svg";
         if (extension != null && !name.contains(".")) name += "." + extension;
         return name;
     }
@@ -566,7 +768,7 @@ public class MainActivity extends Activity {
         ContentResolver resolver = getContentResolver();
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-        values.put(MediaStore.Downloads.MIME_TYPE, mimetype.isEmpty() ? "application/octet-stream" : mimetype);
+        if (!mimetype.isEmpty()) values.put(MediaStore.Downloads.MIME_TYPE, mimetype);  //empty: let MediaStore infer it from the name
         values.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri item = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
         if (item == null) throw new IOException("MediaStore insert failed for " + filename);
@@ -599,47 +801,131 @@ public class MainActivity extends Activity {
         return file.getName();
     }
 
-    private static void initURLs() {
-        allowedDomains.clear();  //onCreate can run more than once, do not accumulate duplicates
-        //Allowed domains. An entry covers exactly that host plus its subdomains,
-        //see isAllowed(). Keep this list as small as the app still works with.
-        allowedDomains.add("gemini.google.com");      //the chat app itself
-        allowedDomains.add("accounts.google.com");    //sign-in
-        allowedDomains.add("apis.google.com");        //sign-in and account switcher scripts
-        allowedDomains.add("play.google.com");        //part of the sign-in redirect chain
-        allowedDomains.add("www.google.com");         //reCAPTCHA during sign-in
-        allowedDomains.add("gstatic.com");            //static assets and fonts
-        allowedDomains.add("googleusercontent.com");  //avatars, uploaded and generated images
-        allowedDomains.add("googleapis.com");         //backend APIs used by the app
-        allowedDomains.add("push.clients6.google.com");          //file and image uploads (issue #5)
-        allowedDomains.add("geminiweb-pa.clients6.google.com");  //Gemini's own web API, called while uploading
-    }
-
-    private static boolean isAllowed(String host) {
-        if (host == null) return false;
-        for (String domain : allowedDomains) {
-            //Match on a dot boundary so that e.g. "notgoogle.com" does not pass as "google.com"
-            if (host.equals(domain) || host.endsWith("." + domain)) return true;
-        }
-        return false;
-    }
-
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
         super.onActivityResult(requestCode, resultCode, intent);
         if (requestCode == FILE_CHOOSER_REQUEST_CODE) {
-            if (mUploadMessage == null) return;
+            finishUpload(pickedUris(resultCode, intent));
+        } else if (requestCode == CAPTURE_REQUEST_CODE) {
+            File file = captureFile;
+            Uri uri = captureUri;
+            captureFile = null;
+            captureUri = null;
             Uri[] result = null;
-            if (resultCode == Activity.RESULT_OK) {
-                if (intent != null) {
-                    String dataString = intent.getDataString();
-                    if (dataString != null) {
-                        result = new Uri[]{Uri.parse(dataString)};
-                    }
+            if (resultCode == RESULT_OK) {
+                if (file != null && file.length() > 0) result = new Uri[]{uri};
+                else if (file == null && intent != null && intent.getData() != null) result = new Uri[]{intent.getData()};  //sound recorder
+            }
+            if (result == null && file != null) file.delete();  //cancelled, drop the empty file
+            finishUpload(result);
+        }
+    }
+
+    //Answers the page's file chooser once. Null means nothing was chosen.
+    private void finishUpload(Uri[] result) {
+        ValueCallback<Uri[]> callback = mUploadMessage;
+        mUploadMessage = null;
+        if (callback != null) callback.onReceiveValue(result);
+    }
+
+    //parseResult() only reads getData(), so a multi selection (ClipData) came back empty and nothing was attached
+    private static Uri[] pickedUris(int resultCode, Intent intent) {
+        if (resultCode != RESULT_OK || intent == null) return null;
+        ArrayList<Uri> uris = new ArrayList<>();
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null && !uris.contains(uri)) uris.add(uri);
+            }
+        }
+        Uri single = intent.getData();
+        if (single != null && !uris.contains(single)) uris.add(single);
+        return uris.isEmpty() ? null : uris.toArray(new Uri[0]);
+    }
+
+    //Picker for the accept types the page asked for (all of them, not only the first), with multi select when allowed
+    private static Intent pickerIntent(WebChromeClient.FileChooserParams params) {
+        java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+        boolean any = false;
+        String[] accept = params.getAcceptTypes();
+        if (accept != null) {
+            for (String raw : accept) {
+                if (raw == null) continue;
+                for (String part : raw.split(",")) {
+                    String type = part.trim().toLowerCase(Locale.US);
+                    if (type.isEmpty()) continue;
+                    if (type.startsWith(".")) type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(type.substring(1));
+                    if (type == null || type.indexOf('/') < 0) any = true;  //unknown extension, do not filter
+                    else types.add(type);
                 }
             }
-            mUploadMessage.onReceiveValue(result);
-            mUploadMessage = null;
+        }
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if (any || types.isEmpty()) {
+            intent.setType("*/*");
+        } else if (types.size() == 1) {
+            intent.setType(types.iterator().next());
+        } else {
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+        }
+        if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        return intent;
+    }
+
+    private static String captureKind(String[] accept) {
+        boolean image = false, video = false, audio = false;
+        if (accept != null) {
+            for (String raw : accept) {
+                String type = raw == null ? "" : raw.trim().toLowerCase(Locale.US);
+                if (type.startsWith("image/")) image = true;
+                else if (type.startsWith("video/")) video = true;
+                else if (type.startsWith("audio/")) audio = true;
+            }
+        }
+        if (video && !image) return "video";
+        if (audio && !image && !video) return "audio";
+        return "image";
+    }
+
+    //Opens the camera (or video / sound recorder). The camera app needs no permission from this app, so CAMERA must stay out of the manifest.
+    //Returns false when it cannot start, so the caller falls back to the file picker.
+    private boolean startCapture(String[] accept) {
+        String kind = captureKind(accept);
+        try {
+            Intent intent;
+            if ("audio".equals(kind)) {
+                intent = new Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION);
+            } else {
+                boolean video = "video".equals(kind);
+                File dir = new File(getCacheDir(), "captures");
+                if (!dir.isDirectory() && !dir.mkdirs()) return false;
+                File[] old = dir.listFiles();
+                long limit = System.currentTimeMillis() - 24L * 60 * 60 * 1000;  //an earlier capture may still be waiting to be sent
+                if (old != null) {
+                    for (File f : old) {
+                        if (f.lastModified() < limit) f.delete();
+                    }
+                }
+                String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+                captureFile = new File(dir, (video ? "VID_" : "IMG_") + stamp + (video ? ".mp4" : ".jpg"));
+                captureUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", captureFile);
+                intent = new Intent(video ? MediaStore.ACTION_VIDEO_CAPTURE : MediaStore.ACTION_IMAGE_CAPTURE);
+                intent.putExtra(MediaStore.EXTRA_OUTPUT, captureUri);
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intent.setClipData(ClipData.newRawUri("", captureUri));
+            }
+            startActivityForResult(intent, CAPTURE_REQUEST_CODE);
+            return true;
+        } catch (RuntimeException e) {  //includes ActivityNotFoundException
+            Log.w(TAG, "[startCapture] " + kind, e);
+            captureFile = null;
+            captureUri = null;
+            return false;
         }
     }
 
@@ -668,48 +954,14 @@ public class MainActivity extends Activity {
                 DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
                 assert dm != null;
                 dm.enqueue(request);
-            } else if (result.getType() == SRC_IMAGE_ANCHOR_TYPE) {
-                //getExtra() is the image here, the link target is only delivered asynchronously
-                Message msg = new Handler(Looper.getMainLooper(), m -> {
-                    copyIfNotAllowed(m.getData().getString("url"));
-                    return true;
-                }).obtainMessage();
-                chatWebView.requestFocusNodeHref(msg);
-            } else if (result.getType() == SRC_ANCHOR_TYPE) {
-                copyIfNotAllowed(result.getExtra());
             }
         }
     }
 
-    //Copy URLs that are not allowed to open to clipboard
-    private void copyIfNotAllowed(String url) {
-        if (url == null) return;
-        String host = Uri.parse(url).getHost();
-        if (host != null && !isAllowed(host)) {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData clip = ClipData.newPlainText(getString(R.string.app_name), url);
-            clipboard.setPrimaryClip(clip);
-            Toast.makeText(this, getString(R.string.url_copied), Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    //Phones get the mobile user agent without the WebView markers ("; wv", "Version/x"), which Google sign-in
-    //accepts, so Gemini keeps its mobile layout; its desktop popovers such as the + menu do not fit a phone (issue #5).
-    //Tablets (smallest width 600dp and up) get the desktop user agent, they have room for the desktop layout.
-    //Decided at startup, a foldable switches the next time the app is opened.
-    public String modUserAgent(){
-        String userAgent = WebSettings.getDefaultUserAgent(context);
-        if (getResources().getConfiguration().smallestScreenWidthDp >= 600) {
-            int end = userAgent.indexOf(")");
-            if (end < 0) return userAgent;
-            return "Mozilla/5.0 (X11; Linux " + System.getProperty("os.arch") + ")" + userAgent.substring(end + 1);
-        }
-        return userAgent.replace("; wv", "").replaceAll("Version/[\\d.]+\\s", "");
-    }
-
-    private void setButtonHidden(boolean hidden) {
-        restrictedButton.setVisibility(hidden ? View.GONE : View.VISIBLE);
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean("buttonHidden", hidden).apply();
+    public String modUserAgent() {
+        return WebSettings.getDefaultUserAgent(context)
+                .replace("; wv", "")
+                .replaceAll("Version/[\\d.]+\\s", "");
     }
 
     @Override

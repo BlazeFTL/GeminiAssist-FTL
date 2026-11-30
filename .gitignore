@@ -31,3 +31,7 @@ captures/
 # AI 工具的本機設定
 .claude/
 __pycache__/
+
+# Signing keys, never commit
+*.jks
+*.keystore

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">geminiAssist</string>
+    <string name="app_name" translatable="false">Gemini-Lite</string>
     <string name="error_copy">请手动选择并复制文本</string>
     <!-- StarDialog -->
     <string name="dialog_OK_button">确定</string>
