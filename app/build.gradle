@@ -55,6 +55,12 @@ android {
 }
 
 dependencies {
+    //kotlin-stdlib 1.8 already contains jdk7 and jdk8. Older jdk7/jdk8 artifacts from other libraries would duplicate its classes.
+    constraints {
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22')
+        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22')
+    }
+
     implementation 'androidx.core:core:1.13.1'  //FileProvider for camera capture
     implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'com.github.woheller69:FreeDroidWarn:V1.12'
