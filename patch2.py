@@ -6,7 +6,7 @@
 - Registers the app as a digital assistant (Settings > Default digital assistant app, home long-press).
 - Serves static *.gstatic.com files from a persistent disk cache and drops analytics requests.
 - Back closes an open sidebar, menu or dialog first, and only then goes back or leaves the app.
-- Downloads: blob: and data: links are read inside the frame that made them (assets/download_capture.js), MIME parameters are stripped, a failed save is retried without MIME type, and the failure toast names the reason.
+- Downloads: blob: and data: links are read inside the frame that made them (assets/download_capture.js, any frame of the Gemini page), MIME parameters are stripped, a failed save is retried without MIME type, and the failure toast names the reason.
 Fails loudly when an anchor is missing, so upstream changes never go unnoticed.
 """
 import re
@@ -493,14 +493,18 @@ s = replace_once(
     s,
     '    private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";\n',
     '    private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";\n'
-    "    //Frames that may start a download. Generated files can come from a Google frame other than gemini.google.com.\n"
-    "    private static final java.util.Set<String> FRAME_ORIGINS = new java.util.HashSet<>(java.util.Arrays.asList(\n"
-    '            GEMINI_ORIGIN, "https://*.google.com", "https://*.gstatic.com", "https://*.usercontent.goog"));\n',
+    "    //A generated file can be made by a frame on another origin. Any frame may load the script and post, but the\n"
+    "    //script only acts inside the Gemini page and onFrameMessage() checks the page again.\n"
+    '    private static final java.util.Set<String> FRAME_ORIGINS = Collections.singleton("*");\n'
+    "    private final java.util.Map<String, androidx.webkit.JsReplyProxy> frameProxies = new java.util.HashMap<>();  //frame origin -> frame\n",
 )
 s = replace_once(
     s,
-    "WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),",
-    "WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, FRAME_ORIGINS,",
+    "            WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),\n"
+    "                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> onBlobReceived(message.getData()));\n",
+    "            WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, FRAME_ORIGINS,\n"
+    "                    (view, message, sourceOrigin, isMainFrame, replyProxy) ->\n"
+    "                            onFrameMessage(view, message.getData(), sourceOrigin, replyProxy));\n",
 )
 s = replace_once(
     s,
@@ -523,16 +527,73 @@ s = replace_once(
 )
 s = replace_once(
     s,
+    '        if (!url.startsWith("blob:" + GEMINI_ORIGIN + "/") || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {\n'
     '            Log.w(TAG, "[downloadBlob] Unsupported blob download: " + url);\n'
-    "            Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();\n",
-    '            Log.w(TAG, "[downloadBlob] Unsupported blob download: " + url);\n'
-    '            downloadFailed(new IOException("cannot read this blob link"));\n',
+    "            Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();\n"
+    "            return;\n"
+    "        }\n",
+    "        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {\n"
+    '            Log.w(TAG, "[downloadBlob] WEB_MESSAGE_LISTENER not supported");\n'
+    '            downloadFailed(new IOException("WebView too old, update it"));\n'
+    "            return;\n"
+    "        }\n",
+)
+s = replace_once(
+    s,
+    '        Log.d(TAG, "[downloadBlob] " + url);\n',
+    '        if (!url.startsWith("blob:" + GEMINI_ORIGIN + "/")) {  //made by another frame, only that frame can read it\n'
+    "            askFrame(url, filename, mimetype);\n"
+    "            return;\n"
+    "        }\n"
+    '        Log.d(TAG, "[downloadBlob] " + url);\n',
 )
 s = replace_between(
     s,
     "    private void onBlobReceived(String json) {\n",
     "    private static String blobFilename(",
-    r"""    private void onBlobReceived(String json) {
+    r"""    //Every frame registers at load, so a blob made by a frame on another origin can be read by that frame
+    private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JsReplyProxy replyProxy) {
+        if (data == null || view == null) return;
+        String page = view.getUrl();
+        if (page == null || !page.startsWith(GEMINI_ORIGIN + "/")) return;  //only frames inside the Gemini page may save files
+        if (data.startsWith("{\"hello\"")) {
+            frameProxies.put(originKey(String.valueOf(sourceOrigin)), replyProxy);
+            return;
+        }
+        onBlobReceived(data);
+    }
+
+    private static String originKey(String origin) {
+        return origin.endsWith("/") ? origin.substring(0, origin.length() - 1) : origin;
+    }
+
+    //"blob:https://host/uuid" -> "https://host", "blob:null/uuid" -> "null"
+    private static String blobOrigin(String url) {
+        String rest = url.substring(5);
+        int scheme = rest.indexOf("//");
+        int slash = rest.indexOf('/', scheme >= 0 ? scheme + 2 : 0);
+        return originKey(slash < 0 ? rest : rest.substring(0, slash));
+    }
+
+    private void askFrame(String url, String filename, String mimetype) {
+        String origin = blobOrigin(url);
+        androidx.webkit.JsReplyProxy proxy = frameProxies.get(origin);
+        if (proxy == null) {
+            Log.w(TAG, "[askFrame] no frame for " + url);
+            downloadFailed(new IOException("blob from " + origin + ", frame not reachable"));
+            return;
+        }
+        Log.d(TAG, "[askFrame] " + url);
+        try {
+            proxy.postMessage("{\"get\":" + JSONObject.quote(url)
+                    + ",\"name\":" + JSONObject.quote(filename == null ? "" : filename)
+                    + ",\"type\":" + JSONObject.quote(mimetype == null ? "" : mimetype) + "}");
+        } catch (RuntimeException e) {
+            downloadFailed(e);
+        }
+    }
+
+    private void onBlobReceived(String json) {
         new Thread(() -> {  //decoding and writing a large file would block the UI thread
             try {
                 JSONObject blob = new JSONObject(json);

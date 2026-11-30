@@ -1,5 +1,9 @@
 (function () {
   'use strict';
+  // Loaded in every frame. Only act inside the Gemini page, never on other sites.
+  var anc = location.ancestorOrigins;
+  var top = anc && anc.length ? anc[anc.length - 1] : location.origin;
+  if (top !== 'https://gemini.google.com') return;
   if (window.__geminiLiteDownload) return;
   window.__geminiLiteDownload = true;
 
@@ -73,6 +77,33 @@
     });
   }
 
+  function send(href, name, type) {
+    grab(href).then(read).then(function (r) {
+      post({ name: name, type: r.type || type || '', data: r.data });
+    }).catch(function (e) {
+      post({ error: String((e && e.message) || e) });
+    });
+  }
+
+  // The app asks the frame that made a blob to read it, only that frame can
+  var registered = false;
+  function register() {
+    var b = window[BRIDGE];
+    if (!b || registered) return;
+    registered = true;
+    b.onmessage = function (ev) {
+      try {
+        var m = JSON.parse(ev.data);
+        if (m && m.get) send(m.get, m.name || '', m.type || '');
+      } catch (e) {}
+    };
+    post({ hello: true });
+  }
+  register();
+  setTimeout(register, 0);
+  document.addEventListener('DOMContentLoaded', register);
+  window.addEventListener('load', register);
+
   // Returns true when the download is taken over and the default action must be skipped
   function handle(a) {
     if (!a || a.tagName !== 'A' || !a.hasAttribute('download') || !window[BRIDGE]) return false;
@@ -81,12 +112,7 @@
     var now = Date.now();
     if (href === last.h && now - last.t < 800) return true;
     last = { h: href, t: now };
-    var name = a.getAttribute('download') || '';
-    grab(href).then(read).then(function (r) {
-      post({ name: name, type: r.type, data: r.data });
-    }).catch(function (e) {
-      post({ error: String((e && e.message) || e) });
-    });
+    send(href, a.getAttribute('download') || '', '');
     return true;
   }
 
