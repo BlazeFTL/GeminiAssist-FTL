@@ -119,11 +119,12 @@ jobs:
           - **Link long-press URL copy removed.** Image long-press and saving unchanged.
           - **Google sign-in fixed.** Mobile user agent applied at startup, with WebView markers (wv, Version/x) stripped.
           - **No desktop popover.** Desktop-style Linux user agent dropped, so Gemini keeps its mobile layout.
-          - **Element blocker.** Button right of the profile icon. Tap elements to hide them, rules saved on the device.
+          - **Element blocker.** Button right of the profile icon, and at the right end of the top bar inside a chat. Tap elements to hide them, rules saved on the device.
           - **Renamed to Gemini-Lite** with a new launcher icon (legacy, adaptive and themed).
           - **System bars follow the page.** Status bar takes the page colour, including the dim while a sheet is open. Navigation bar uses Gemini's surface colour, and the sheet colour while a sheet is open.
           - **Multiple photos and files.** The picker uses the page's accept types and allows multi-select.
           - **Digital assistant.** Listed under Default digital assistant app. Home long-press opens the app with the prompt focused.
+          - **Downloads fixed.** Generated files (SVG, text, images) behind blob and data links are read inside the page and saved to Downloads. A failure toast names the reason.
           - **Static file cache.** Gemini's scripts, fonts and images from gstatic.com are kept on disk (up to 256 MB, 30 days). Analytics and ad tags are blocked.
           EOF
 

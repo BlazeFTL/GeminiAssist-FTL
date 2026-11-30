@@ -43,7 +43,7 @@ It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist
 
 <img src="docs/images/feature-blocker.png" alt="Element Blocker sheet with a Select element to block button." width="100%">
 
-**Element Blocker.** Tap the new button next to your profile icon, then tap any part of the page you don't want. It disappears and stays hidden. Tap **Restore** on one item or **Clear all blocks** to undo.
+**Element Blocker.** Tap the new button next to your profile icon. Inside a chat it sits at the right end of the top bar. Then tap any part of the page you don't want. It disappears and stays hidden. Tap **Restore** on one item or **Clear all blocks** to undo.
 
 ## Install
 
@@ -126,6 +126,7 @@ This repository does not hold a copy of the app's code. Every build, GitHub down
 - **System bars:** colours them from the page background (`#FAF9F9` light, `#000000` dark) and sets icon contrast to match. `assets/theme_sync.js` reports the page colour on every theme switch. The last colour per system theme is saved, so the bars are right before the page loads.
 - **File picker:** uses `FileChooserParams.createIntent()`, so accept types and `multiple` are honoured. Results are read with `parseResult`.
 - **Digital assistant:** `MainActivity` handles `android.intent.action.ASSIST`. When opened that way, the prompt box is focused.
+- **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. Each frame also registers with the app at load, so a `blob:` download that reaches the app is read by the frame on that blob's origin. The app strips MIME parameters (`image/svg+xml;charset=utf-8` becomes `image/svg+xml`), saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
 - **Static file cache:** `assets/AssetCache.java` serves scripts, styles, fonts, images, JSON and WASM from `*.gstatic.com` from a disk cache (`cache/asset-cache`, 256 MB, least recently used removed first). Files are kept for the server's `max-age`, at most 30 days. Non-cacheable files pass straight through, and the WebView loads the request itself if anything fails. Requests to Google Tag Manager, Google Analytics and ad domains are dropped. The page, API calls and all other hosts are untouched.
 
 ### Repository layout
@@ -136,6 +137,7 @@ This repository does not hold a copy of the app's code. Every build, GitHub down
 | `patch2.py` | Second set of changes. Run after `patch.py`. |
 | `assets/AssetCache.java` | Static file cache and tracker blocker. |
 | `assets/element_blocker.js` | Element Blocker, injected into the page. |
+| `assets/download_capture.js` | Reads `blob:` and `data:` downloads inside the page frame. |
 | `assets/theme_sync.js` | Reports the page colour for the system bars. |
 | `assets/res/` | Icon resources copied into `app/src/main/res/`. |
 | `assets/ic_launcher-playstore.png` | Source icon, 512x512. |
