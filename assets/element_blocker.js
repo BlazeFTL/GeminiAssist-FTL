@@ -882,7 +882,18 @@
       if (b) return b;
     }
     var g = document.getElementById('gb');
-    return g ? rightmost(g) : null;
+    var gb = g ? rightmost(g) : null;
+    return gb || findBarButton();
+  }
+
+  // Inside a chat the profile icon is gone. Anchor to the rightmost button of Gemini's top bar instead.
+  function findBarButton() {
+    var bars = document.querySelectorAll('top-bar-actions .right-section,top-bar-actions');
+    for (var i = 0; i < bars.length; i++) {
+      var b = rightmost(bars[i]);
+      if (b) return b;
+    }
+    return null;
   }
 
   function findNeighbors(a, r) {
@@ -1006,7 +1017,10 @@
     if (!r.width || !r.height) {
       clearShift();
       if (hitByBlock(a)) floating();
-      else hdr.style.display = 'none';
+      else {
+        hdr.style.display = 'none';
+        st.avatar = null;
+      }
       return;
     }
 

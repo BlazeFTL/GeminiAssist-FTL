@@ -6,6 +6,7 @@
 - Registers the app as a digital assistant (Settings > Default digital assistant app, home long-press).
 - Serves static *.gstatic.com files from a persistent disk cache and drops analytics requests.
 - Back closes an open sidebar, menu or dialog first, and only then goes back or leaves the app.
+- Downloads: blob: and data: links are read inside the frame that made them (assets/download_capture.js), MIME parameters are stripped, a failed save is retried without MIME type, and the failure toast names the reason.
 Fails loudly when an anchor is missing, so upstream changes never go unnoticed.
 """
 import re
@@ -487,6 +488,134 @@ s = replace_once(
     "    @Override\n    public boolean onKeyDown(int keyCode, KeyEvent event) {\n",
 )
 
+# Downloads
+s = replace_once(
+    s,
+    '    private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";\n',
+    '    private static final String DOWNLOAD_JS_OBJECT = "geminiAssistDownload";\n'
+    "    //Frames that may start a download. Generated files can come from a Google frame other than gemini.google.com.\n"
+    "    private static final java.util.Set<String> FRAME_ORIGINS = new java.util.HashSet<>(java.util.Arrays.asList(\n"
+    '            GEMINI_ORIGIN, "https://*.google.com", "https://*.gstatic.com", "https://*.usercontent.goog"));\n',
+)
+s = replace_once(
+    s,
+    "WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),",
+    "WebViewCompat.addWebMessageListener(chatWebView, DOWNLOAD_JS_OBJECT, FRAME_ORIGINS,",
+)
+s = replace_once(
+    s,
+    "        //Pages often revoke a blob URL right after starting the download, before downloadBlob() can read it\n",
+    "        //Downloads started by the page (blob: or data: links) are read inside the frame that made them\n"
+    "        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)\n"
+    "                && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {\n"
+    '            WebViewCompat.addDocumentStartJavaScript(chatWebView, readAsset("download_capture.js"), FRAME_ORIGINS);\n'
+    "        }\n"
+    "        //Pages often revoke a blob URL right after starting the download, before downloadBlob() can read it\n",
+)
+s = replace_once(
+    s,
+    '            if (url.startsWith("blob:")) {  //DownloadManager only handles http(s), e.g. generated images are blobs\n',
+    '            if (url.startsWith("data:")) {  //DownloadManager only handles http(s)\n'
+    "                downloadDataUrl(url, URLUtilCompat.getFilenameFromContentDisposition(contentDisposition), mimetype);\n"
+    "                return;\n"
+    "            }\n"
+    '            if (url.startsWith("blob:")) {  //DownloadManager only handles http(s), e.g. generated images are blobs\n',
+)
+s = replace_once(
+    s,
+    '            Log.w(TAG, "[downloadBlob] Unsupported blob download: " + url);\n'
+    "            Toast.makeText(context, R.string.download_failed, Toast.LENGTH_SHORT).show();\n",
+    '            Log.w(TAG, "[downloadBlob] Unsupported blob download: " + url);\n'
+    '            downloadFailed(new IOException("cannot read this blob link"));\n',
+)
+s = replace_between(
+    s,
+    "    private void onBlobReceived(String json) {\n",
+    "    private static String blobFilename(",
+    r"""    private void onBlobReceived(String json) {
+        new Thread(() -> {  //decoding and writing a large file would block the UI thread
+            try {
+                JSONObject blob = new JSONObject(json);
+                if (blob.has("error")) throw new IOException(blob.getString("error"));
+                String data = blob.getString("data");
+                byte[] bytes = Base64.decode(data.substring(data.indexOf(',') + 1), Base64.DEFAULT);
+                String type = blob.optString("type");
+                if (type.isEmpty() && data.startsWith("data:")) type = data.substring(5, Math.max(5, data.indexOf(';')));
+                saveDownload(bytes, blob.optString("name"), type);
+            } catch (Exception e) {
+                downloadFailed(e);
+            }
+        }).start();
+    }
+
+    //DownloadManager cannot fetch data: links, so decode them here
+    private void downloadDataUrl(String url, String filename, String mimetype) {
+        new Thread(() -> {
+            try {
+                int comma = url.indexOf(',');
+                if (comma < 0) throw new IOException("bad data link");
+                String head = url.substring(5, comma);
+                String body = Uri.decode(url.substring(comma + 1));
+                byte[] bytes = head.toLowerCase(Locale.US).contains(";base64")
+                        ? Base64.decode(body, Base64.DEFAULT)
+                        : body.getBytes("UTF-8");
+                String type = mimetype == null || mimetype.isEmpty() ? head.split(";")[0] : mimetype;
+                saveDownload(bytes, filename, type);
+            } catch (Exception e) {
+                downloadFailed(e);
+            }
+        }).start();
+    }
+
+    //"image/svg+xml;charset=utf-8" -> "image/svg+xml"
+    private static String cleanMime(String mimetype) {
+        if (mimetype == null) return "";
+        int semi = mimetype.indexOf(';');
+        return (semi >= 0 ? mimetype.substring(0, semi) : mimetype).trim().toLowerCase(Locale.US);
+    }
+
+    private void saveDownload(byte[] bytes, String name, String mimetype) throws IOException {
+        String mime = cleanMime(mimetype);
+        String filename = blobFilename(name == null ? "" : name, mime);
+        String saved;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                saved = saveToMediaStore(bytes, filename, mime);
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "[saveDownload] retrying without MIME type", e);
+                saved = saveToMediaStore(bytes, filename, "");
+            }
+        } else {
+            saved = saveToDownloadsDir(bytes, filename, mime);
+        }
+        final String shown = saved;
+        runOnUiThread(() -> Toast.makeText(context, getString(R.string.download_saved) + "\n" + shown, Toast.LENGTH_SHORT).show());
+    }
+
+    private void downloadFailed(Throwable e) {
+        Log.e(TAG, "[download] failed", e);
+        String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        if (reason.length() > 90) reason = reason.substring(0, 90);
+        final String text = getString(R.string.download_failed) + ": " + reason;
+        runOnUiThread(() -> Toast.makeText(context, text, Toast.LENGTH_LONG).show());
+    }
+
+""",
+)
+s = replace_once(
+    s,
+    "        String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimetype);\n"
+    '        if (extension != null && !name.contains(".")) name += "." + extension;\n',
+    "        String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimetype);\n"
+    '        if (extension == null && "image/svg+xml".equals(mimetype)) extension = "svg";\n'
+    '        if (extension != null && !name.contains(".")) name += "." + extension;\n',
+)
+s = replace_once(
+    s,
+    '        values.put(MediaStore.Downloads.MIME_TYPE, mimetype.isEmpty() ? "application/octet-stream" : mimetype);\n',
+    "        if (!mimetype.isEmpty()) values.put(MediaStore.Downloads.MIME_TYPE, mimetype);  //empty: let MediaStore infer it from the name\n",
+)
+
 java.write_text(s, encoding="utf-8")
 
 # Manifest: selectable in Settings > Default digital assistant app
@@ -509,6 +638,7 @@ manifest.write_text(x, encoding="utf-8")
 for src, dst in [
     (assets / "AssetCache.java", pkg / "AssetCache.java"),
     (assets / "theme_sync.js", root / "app/src/main/assets/theme_sync.js"),
+    (assets / "download_capture.js", root / "app/src/main/assets/download_capture.js"),
 ]:
     if not src.is_file():
         fail(f"{src}")
