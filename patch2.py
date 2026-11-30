@@ -496,7 +496,7 @@ s = replace_once(
     "    //A generated file can be made by a frame on another origin. Any frame may load the script and post, but the\n"
     "    //script only acts inside the Gemini page and onFrameMessage() checks the page again.\n"
     '    private static final java.util.Set<String> FRAME_ORIGINS = Collections.singleton("*");\n'
-    "    private final java.util.Map<String, androidx.webkit.JsReplyProxy> frameProxies = new java.util.HashMap<>();  //frame origin -> frame\n",
+    "    private final java.util.Map<String, androidx.webkit.JavaScriptReplyProxy> frameProxies = new java.util.HashMap<>();  //frame origin -> frame\n",
 )
 s = replace_once(
     s,
@@ -552,7 +552,7 @@ s = replace_between(
     "    private void onBlobReceived(String json) {\n",
     "    private static String blobFilename(",
     r"""    //Every frame registers at load, so a blob made by a frame on another origin can be read by that frame
-    private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JsReplyProxy replyProxy) {
+    private void onFrameMessage(WebView view, String data, Uri sourceOrigin, androidx.webkit.JavaScriptReplyProxy replyProxy) {
         if (data == null || view == null) return;
         String page = view.getUrl();
         if (page == null || !page.startsWith(GEMINI_ORIGIN + "/")) return;  //only frames inside the Gemini page may save files
@@ -577,7 +577,7 @@ s = replace_between(
 
     private void askFrame(String url, String filename, String mimetype) {
         String origin = blobOrigin(url);
-        androidx.webkit.JsReplyProxy proxy = frameProxies.get(origin);
+        androidx.webkit.JavaScriptReplyProxy proxy = frameProxies.get(origin);
         if (proxy == null) {
             Log.w(TAG, "[askFrame] no frame for " + url);
             downloadFailed(new IOException("blob from " + origin + ", frame not reachable"));
