@@ -17,7 +17,7 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault">
         <activity
-            android:name="io.github.acidefluorhydrique.geminiassist.MainActivity"
+            android:name="com.blaze.geminiftl.MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:launchMode="singleTask"
             android:exported="true">

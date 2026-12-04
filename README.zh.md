@@ -5,13 +5,10 @@
 # geminiAssist
 
 <p>
-  <a href="https://f-droid.org/en/packages/io.github.acidefluorhydrique.geminiassist/">
-    <img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" alt="Get it on F-Droid" height="70" />
-  </a>
-  <a href="https://github.com/AcideFluorhydrique/geminiAssist/releases">
+  <a href="https://github.com/BlazeFTL/GeminiAssist-FTL/releases">
     <img src="https://github.com/mmlado/GapSign/blob/main/assets/badges/badge_github.png" alt="Get it on GitHub" height="70" />
   </a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/AcideFluorhydrique/geminiAssist/releases">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/BlazeFTL/GeminiAssist-FTL/releases">
     <img src="https://github.com/mmlado/GapSign/blob/main/assets/badges/badge_obtainium.png" alt="Get it on Obtainium" height="70" />
   </a>
 </p>
