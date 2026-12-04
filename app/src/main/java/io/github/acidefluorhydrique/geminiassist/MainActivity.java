@@ -272,6 +272,12 @@ public class MainActivity extends Activity {
                     Collections.singleton(GEMINI_ORIGIN));
         }
 
+        //Light code blocks with line numbers, collapsed preview and a fullscreen viewer
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(chatWebView, readAsset("code_blocks.js"),
+                    Collections.singleton(GEMINI_ORIGIN));
+        }
+
         //System bars follow the page colour, which Gemini switches between light and dark itself
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
