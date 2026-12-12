@@ -119,6 +119,7 @@ Gemini-Lite started as a patched copy of [geminiAssist](https://github.com/Acide
 - **Back:** closes an open sidebar, menu or dialog first, then goes back in history, then leaves the app.
 - **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. The app strips MIME parameters, saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
 - **Static file cache:** `AssetCache.java` serves scripts, styles, fonts, images, JSON and WASM from `*.gstatic.com` from a disk cache (`cache/asset-cache`, 256 MB, least recently used removed first). Files are kept for the server's `max-age`, at most 30 days. Requests to Google Tag Manager, Google Analytics and ad domains are dropped. The page, API calls and all other hosts are untouched.
+- **Diagnostics:** a tune button sits left of the element blocker shield. It opens a report with the data received since launch, what `AssetCache` did with every request (`HIT`, `STORE`, `STREAM`, `NON200`, `BLOCK`, `PASS`), a table per host, the biggest downloads, page load times, cache sizes and a log. Two switches turn the asset cache and the tracker blocking off for A/B tests. **Clear caches and close** gives a clean start, and 40 s after each start one summary line is saved to the History section. The report can be copied or shared as a text file. Query strings are removed from every address in it.
 
 ### Repository layout
 
@@ -126,6 +127,7 @@ Gemini-Lite started as a patched copy of [geminiAssist](https://github.com/Acide
 | --- | --- |
 | `app/src/main/java/.../MainActivity.java` | The app: WebView, file picker, camera, downloads, system bars. |
 | `app/src/main/java/.../AssetCache.java` | Static file cache and tracker blocker. |
+| `app/src/main/java/.../Diagnostics.java` | Request log, counters, report and the diagnostics dialog. |
 | `app/src/main/assets/` | Scripts injected into the page: `element_blocker.js`, `download_capture.js`, `theme_sync.js`. |
 | `app/build.gradle` | Version and signing. |
 | `docs/images/` | Images used by this README. |

@@ -130,6 +130,7 @@ public class MainActivity extends Activity {
 
         //Create the WebView
         chatWebView = findViewById(R.id.chatWebView);
+        Diagnostics.init(getApplicationContext());
         assetCache = new AssetCache(getApplicationContext());
         pageColor = savedBarColor();
         chatWebView.setBackgroundColor(pageColor);
@@ -202,8 +203,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                Diagnostics.pageStarted(url);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                Diagnostics.pageFinished(url);
                 scheduleBarSample();
                 if (focusPromptPending) {
                     focusPromptPending = false;
@@ -264,6 +272,21 @@ public class MainActivity extends Activity {
                     "(function(){var revoke=URL.revokeObjectURL;" +
                     "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();",
                     Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //Resource Timing keeps only 250 entries by default, the diagnostics report wants them all
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(chatWebView,
+                    "try{performance.setResourceTimingBufferSize(5000);}catch(e){}",
+                    Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //Diagnostics button next to the element blocker button opens the report
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(chatWebView, Diagnostics.JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                        if (isMainFrame) runOnUiThread(() -> Diagnostics.show(this, chatWebView, assetCache));
+                    });
         }
 
         //Element blocker button next to the profile icon

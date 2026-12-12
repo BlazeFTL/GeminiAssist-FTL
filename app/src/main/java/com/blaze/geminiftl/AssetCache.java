@@ -1,6 +1,7 @@
 package com.blaze.geminiftl;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Log;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Keeps Gemini's static files (scripts, styles, fonts, images on *.gstatic.com) on disk, so they are
  * downloaded once instead of on every launch, and drops analytics requests.
  * Everything else, including the page itself and all API calls, is left to the WebView.
+ * Every decision is reported to Diagnostics, and its two switches can turn the cache and the blocking off.
  */
 final class AssetCache {
     private static final String TAG = "AssetCache";
@@ -66,24 +68,42 @@ final class AssetCache {
             return handle(request);
         } catch (Exception e) {
             Log.w(TAG, "[intercept] " + request.getUrl(), e);
+            Diagnostics.log(Diagnostics.ERR, request, 0, 0, 0, e.getClass().getSimpleName() + ": " + e.getMessage());
             return null;
         }
     }
 
     private WebResourceResponse handle(WebResourceRequest request) throws Exception {
+        long start = SystemClock.elapsedRealtime();
         String host = request.getUrl().getHost();
         if (host == null) return null;
         if (matches(host, BLOCK_HOSTS)) {
-            return new WebResourceResponse("text/plain", "utf-8", 204, "No Content",
-                    new HashMap<String, String>(), new ByteArrayInputStream(new byte[0]));
+            if (Diagnostics.blockEnabled) {
+                Diagnostics.log(Diagnostics.BLOCK, request, 204, 0, 0, null);
+                return new WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                        new HashMap<String, String>(), new ByteArrayInputStream(new byte[0]));
+            }
+            Diagnostics.log(Diagnostics.PASS, request, 0, 0, 0, "tracker blocking is off");
+            return null;
         }
-        if (!"GET".equals(request.getMethod()) || !"https".equals(request.getUrl().getScheme())
-                || !matches(host, CACHE_HOSTS)) {
+        if (!matches(host, CACHE_HOSTS)) {
+            Diagnostics.log(Diagnostics.PASS, request, 0, 0, 0, null);
+            return null;
+        }
+        if (!Diagnostics.cacheEnabled) {
+            Diagnostics.log(Diagnostics.OFF, request, 0, 0, 0, "asset cache is off");
+            return null;
+        }
+        if (!"GET".equals(request.getMethod()) || !"https".equals(request.getUrl().getScheme())) {
+            Diagnostics.log(Diagnostics.PASS, request, 0, 0, 0, "not an https GET");
             return null;
         }
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         if (request.getRequestHeaders() != null) headers.putAll(request.getRequestHeaders());
-        if (headers.containsKey("Range")) return null;
+        if (headers.containsKey("Range")) {
+            Diagnostics.log(Diagnostics.RANGE, request, 0, 0, 0, headers.get("Range"));
+            return null;
+        }
 
         String url = request.getUrl().toString();
         String key = hash(normalize(url));
@@ -91,8 +111,11 @@ final class AssetCache {
         File meta = new File(dir, key + ".meta");
 
         WebResourceResponse hit = read(body, meta);
-        if (hit != null) return hit;
-        return download(url, headers, body, meta);
+        if (hit != null) {
+            Diagnostics.log(Diagnostics.HIT, request, 200, body.length(), SystemClock.elapsedRealtime() - start, null);
+            return hit;
+        }
+        return download(request, url, headers, body, meta, start);
     }
 
     private WebResourceResponse read(File body, File meta) {
@@ -127,8 +150,8 @@ final class AssetCache {
         }
     }
 
-    private WebResourceResponse download(String url, Map<String, String> requestHeaders, File body, File meta)
-            throws Exception {
+    private WebResourceResponse download(WebResourceRequest request, String url, Map<String, String> requestHeaders,
+                                         File body, File meta, long start) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(30000);
@@ -139,7 +162,13 @@ final class AssetCache {
         }
         boolean handedOver = false;
         try {
-            if (c.getResponseCode() != 200) return null;  //let the WebView show its own error handling
+            int status = c.getResponseCode();
+            if (status != 200) {
+                //let the WebView show its own error handling
+                Diagnostics.log(Diagnostics.NON200, request, status, 0, SystemClock.elapsedRealtime() - start,
+                        "WebView asks again" + (c.getHeaderField("Location") != null ? ", redirect" : ""));
+                return null;
+            }
 
             String contentType = c.getContentType();
             String mime = "application/octet-stream";
@@ -162,17 +191,13 @@ final class AssetCache {
 
             String cacheControl = c.getHeaderField("Cache-Control");
             long maxAge = maxAge(cacheControl);
-            boolean storable = isStorable(mime)
-                    && (cacheControl == null || !cacheControl.toLowerCase(Locale.US).matches(".*(no-store|no-cache).*"))
-                    && (maxAge < 0 || maxAge >= MIN_MAX_AGE_S)
-                    && c.getContentLength() <= MAX_ENTRY
-                    && c.getHeaderField("Set-Cookie") == null;
+            String why = notStorable(mime, cacheControl, maxAge, c);
 
-            if (!storable) {
+            if (why != null) {
                 //Not worth keeping, stream it straight through
                 InputStream stream = c.getInputStream();
                 handedOver = true;
-                return response(mime, enc, headers, new Disconnecting(stream, c));
+                return response(mime, enc, headers, new Disconnecting(stream, c, request, start, why));
             }
 
             File tmp = new File(dir, body.getName() + "." + Long.toHexString(System.nanoTime()) + ".tmp");
@@ -185,6 +210,8 @@ final class AssetCache {
                     if (size > MAX_ENTRY) {
                         //noinspection ResultOfMethodCallIgnored
                         tmp.delete();
+                        Diagnostics.log(Diagnostics.TOOBIG, request, 200, size, SystemClock.elapsedRealtime() - start,
+                                "over " + MAX_ENTRY / 1048576 + " MB, WebView asks again");
                         return null;
                     }
                     out.write(buffer, 0, read);
@@ -211,13 +238,53 @@ final class AssetCache {
                 tmp.delete();
                 //noinspection ResultOfMethodCallIgnored
                 metaTmp.delete();
+                Diagnostics.log(Diagnostics.ERR, request, 200, size, SystemClock.elapsedRealtime() - start,
+                        "could not save the file, WebView asks again");
                 return null;
             }
+            Diagnostics.log(Diagnostics.STORE, request, 200, size, SystemClock.elapsedRealtime() - start,
+                    "kept " + Math.max(1, ttl / 3600000L) + " h, cache-control " + cacheControl);
             if (stores.incrementAndGet() % 20 == 0) trimAsync();
             return response(mime, enc, headers, new FileInputStream(body));
         } finally {
             if (!handedOver) c.disconnect();
         }
+    }
+
+    /** Why a response is not kept, or null when it is. Same rules as always, now with the reason. */
+    private static String notStorable(String mime, String cacheControl, long maxAge, HttpURLConnection c) {
+        StringBuilder sb = new StringBuilder();
+        if (!isStorable(mime)) sb.append("type ").append(mime).append("; ");
+        if (cacheControl != null && cacheControl.toLowerCase(Locale.US).matches(".*(no-store|no-cache).*")) {
+            sb.append("cache-control ").append(cacheControl).append("; ");
+        }
+        if (maxAge >= 0 && maxAge < MIN_MAX_AGE_S) sb.append("max-age ").append(maxAge).append(" s; ");
+        if (c.getContentLength() > MAX_ENTRY) sb.append("over ").append(MAX_ENTRY / 1048576).append(" MB; ");
+        if (c.getHeaderField("Set-Cookie") != null) sb.append("sets a cookie; ");
+        return sb.length() == 0 ? null : sb.substring(0, sb.length() - 2);
+    }
+
+    /** Deletes every kept file. */
+    void clear() {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    /** {number of kept files, their size in bytes} */
+    long[] stats() {
+        long n = 0, bytes = 0;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                bytes += f.length();
+                if (f.getName().endsWith(".body")) n++;
+            }
+        }
+        return new long[]{n, bytes};
     }
 
     private static WebResourceResponse response(String mime, String enc, Map<String, String> headers, InputStream in) {
@@ -312,12 +379,35 @@ final class AssetCache {
         }
     }
 
+    /** Passes a download through, counts it and closes the connection when the WebView is done. */
     private static final class Disconnecting extends FilterInputStream {
         private final HttpURLConnection connection;
+        private final WebResourceRequest request;
+        private final long start;
+        private final String note;
+        private long bytes;
+        private boolean logged;
 
-        Disconnecting(InputStream in, HttpURLConnection connection) {
+        Disconnecting(InputStream in, HttpURLConnection connection, WebResourceRequest request, long start, String note) {
             super(in);
             this.connection = connection;
+            this.request = request;
+            this.start = start;
+            this.note = note;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) bytes++;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = super.read(buffer, offset, length);
+            if (n > 0) bytes += n;
+            return n;
         }
 
         @Override
@@ -326,6 +416,10 @@ final class AssetCache {
                 super.close();
             } finally {
                 connection.disconnect();
+                if (!logged) {
+                    logged = true;
+                    Diagnostics.log(Diagnostics.STREAM, request, 200, bytes, SystemClock.elapsedRealtime() - start, note);
+                }
             }
         }
     }
