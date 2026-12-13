@@ -17,7 +17,7 @@
 
 Gemini-Lite is a small Android app that opens [Google Gemini](https://gemini.google.com) in its own window. It works like the Gemini website, without the browser around it.
 
-It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist) and fixes the things that got in the way: blocked links, black system bars, single-photo uploads and heavy data use.
+It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist) and fixes the things that got in the way: blocked links, black system bars and single-photo uploads.
 
 ## What you get
 
@@ -37,9 +37,9 @@ It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist
 
 **Default assistant.** Gemini-Lite shows up in your phone's list of assistant apps. Long-press home (or use your phone's assistant gesture) and start typing.
 
-<img src="docs/images/feature-data.png" alt="Gemini files are downloaded once and saved on the phone. Analytics and ad trackers are blocked." width="100%">
+<img src="docs/images/feature-data.png" alt="Analytics and ad trackers are blocked." width="100%">
 
-**Lighter on data.** Gemini's fonts, scripts and images are saved on your phone for up to 30 days, up to 256 MB. Analytics and ad requests are dropped. The first launch after an update downloads the files once.
+**Lighter on data.** Analytics and ad requests are dropped. Gemini's own files are cached by the WebView, which in testing used less data and loaded faster than a custom cache.
 
 <img src="docs/images/feature-blocker.png" alt="Element Blocker sheet with a Select element to block button." width="100%">
 
@@ -118,16 +118,16 @@ Gemini-Lite started as a patched copy of [geminiAssist](https://github.com/Acide
 - **Digital assistant:** `MainActivity` handles `android.intent.action.ASSIST`. When opened that way, the prompt box is focused.
 - **Back:** closes an open sidebar, menu or dialog first, then goes back in history, then leaves the app.
 - **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. The app strips MIME parameters, saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
-- **Static file cache:** `AssetCache.java` serves scripts, styles, fonts, images, JSON and WASM from `*.gstatic.com` from a disk cache (`cache/asset-cache`, 256 MB, least recently used removed first). Files are kept for the server's `max-age`, at most 30 days. Requests to Google Tag Manager, Google Analytics and ad domains are dropped. The page, API calls and all other hosts are untouched.
-- **Diagnostics:** a tune button sits left of the element blocker shield. It opens a report with the data received since launch, what `AssetCache` did with every request (`HIT`, `STORE`, `STREAM`, `NON200`, `BLOCK`, `PASS`), a table per host, the biggest downloads, page load times, cache sizes and a log. Two switches turn the asset cache and the tracker blocking off for A/B tests. **Clear caches and close** gives a clean start, and 40 s after each start one summary line is saved to the History section. The report can be copied or shared as a text file. Query strings are removed from every address in it.
+- **Tracker blocker:** `AssetCache.java` drops requests to Google Tag Manager, Google Analytics and ad domains. The page, API calls and all other hosts are untouched. It also holds an optional disk cache for `*.gstatic.com` (`cache/asset-cache`, 256 MB), **off by default**. In measurements it downloaded more than the WebView's own cache (lazy-loaded script addresses changed between launches, so most files were fetched again) and made the page finish later. It can be switched on in Diagnostics for tests.
+- **Diagnostics (optional build):** run the Build APK workflow with the **Diagnostics** box ticked and a tune button appears left of the element blocker shield. The file name ends in `-diagnostics`. Normal builds have no button and log nothing. The button opens a report with the data received since launch, what `AssetCache` did with every request (`HIT`, `STORE`, `STREAM`, `NON200`, `BLOCK`, `PASS`, `OFF`), a table per host, the biggest downloads, page load times, cache sizes and a log. Two switches turn the asset cache (off by default) and the tracker blocking on or off for A/B tests. **Clear caches and close** gives a clean start, and 40 s after each start one summary line is saved to the History section. The report can be copied or shared as a text file. Query strings are removed from every address in it.
 
 ### Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `app/src/main/java/.../MainActivity.java` | The app: WebView, file picker, camera, downloads, system bars. |
-| `app/src/main/java/.../AssetCache.java` | Static file cache and tracker blocker. |
-| `app/src/main/java/.../Diagnostics.java` | Request log, counters, report and the diagnostics dialog. |
+| `app/src/main/java/.../AssetCache.java` | Tracker blocker and the optional, default-off `gstatic.com` cache. |
+| `app/src/main/java/.../Diagnostics.java` | Request log, counters, report and dialog. Only active in diagnostics builds. |
 | `app/src/main/assets/` | Scripts injected into the page: `element_blocker.js`, `download_capture.js`, `theme_sync.js`. |
 | `app/build.gradle` | Version and signing. |
 | `docs/images/` | Images used by this README. |

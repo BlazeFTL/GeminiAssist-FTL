@@ -275,14 +275,14 @@ public class MainActivity extends Activity {
         }
 
         //Resource Timing keeps only 250 entries by default, the diagnostics report wants them all
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(chatWebView,
                     "try{performance.setResourceTimingBufferSize(5000);}catch(e){}",
                     Collections.singleton(GEMINI_ORIGIN));
         }
 
         //Diagnostics button next to the element blocker button opens the report
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(chatWebView, Diagnostics.JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
                     (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                         if (isMainFrame) runOnUiThread(() -> Diagnostics.show(this, chatWebView, assetCache));

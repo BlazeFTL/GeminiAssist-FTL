@@ -60,6 +60,15 @@ final class AssetCache {
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         trimAsync();
+        if (!Diagnostics.cacheEnabled) {
+            //The cache is off, so free what an earlier version or test left behind
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    clear();
+                }
+            }, "asset-cache-clear").start();
+        }
     }
 
     /** Returns a response to serve, or null to let the WebView load the request itself. */

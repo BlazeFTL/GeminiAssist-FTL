@@ -62,6 +62,8 @@ import java.util.TreeMap;
  * A/B tests. Nothing leaves the phone unless the report is copied or shared.
  */
 final class Diagnostics {
+    /** Set by the workflow's Diagnostics box (-Pdiagnostics=true). Without it nothing here runs and no button shows. */
+    static final boolean ENABLED = BuildConfig.DIAGNOSTICS;
     static final String JS_OBJECT = "ftlDiag";
 
     static final String BLOCK = "BLOCK";    //tracker host dropped
@@ -99,7 +101,8 @@ final class Diagnostics {
             + "o.count=r.length;o.hosts=h;o.big=big.slice(0,15);o.url=location.host+location.pathname.slice(0,40);"
             + "return JSON.stringify(o);}catch(x){return JSON.stringify({err:String(x)});}})()";
 
-    static volatile boolean cacheEnabled = true;
+    //Off by default: measured against the WebView's own cache it downloaded more and loaded slower
+    static volatile boolean cacheEnabled = false;
     static volatile boolean blockEnabled = true;
 
     private static final Object LOCK = new Object();
@@ -118,6 +121,7 @@ final class Diagnostics {
     private static volatile long assetFilesAtLaunch = -1;
     private static volatile long webCacheAtLaunch = -1;
     private static long firstFinishMs = -1;
+    private static boolean cacheAtLaunch, blockAtLaunch;
     private static Dialog current;
 
     private static final class Event {
@@ -136,12 +140,15 @@ final class Diagnostics {
     private Diagnostics() {}
 
     static synchronized void init(final Context context) {
-        if (started) return;
+        if (!ENABLED || started) return;
         started = true;
         final Context app = context.getApplicationContext();
         SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        cacheEnabled = p.getBoolean("cache", true);
+        cacheEnabled = p.getBoolean("assetcache", false);
         blockEnabled = p.getBoolean("block", true);
+        cacheAtLaunch = cacheEnabled;
+        blockAtLaunch = blockEnabled;
+        assetFilesAtLaunch = countBodies(new File(app.getCacheDir(), "asset-cache"));
         launchElapsed = SystemClock.elapsedRealtime();
         resetElapsed = launchElapsed;
         int uid = Process.myUid();
@@ -162,7 +169,6 @@ final class Diagnostics {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                assetFilesAtLaunch = countBodies(new File(app.getCacheDir(), "asset-cache"));
                 webCacheAtLaunch = dirSize(new File(app.getCacheDir(), "WebView"));
             }
         }, "diag-init").start();
@@ -171,7 +177,8 @@ final class Diagnostics {
     // ---- switches
 
     private static void setSwitch(Context c, String key, boolean value) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(key, value).apply();
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("cache".equals(key) ? "assetcache" : "block", value).apply();
         if ("cache".equals(key)) cacheEnabled = value;
         else blockEnabled = value;
     }
@@ -179,6 +186,7 @@ final class Diagnostics {
     // ---- recording
 
     static void log(String kind, WebResourceRequest r, int status, long bytes, long ms, String note) {
+        if (!started) return;
         Uri u = r.getUrl();
         String host = u.getHost() == null ? "?" : u.getHost();
         String dest = null;
@@ -336,10 +344,11 @@ final class Diagnostics {
                 }
             }
             String line = String.format(Locale.US,
-                    "%s | v%s | cache %s, block %s | at start: %d cached files, WebView cache %s | "
+                    "%s | v%s | cache %s, block %s%s | at start: %d cached files, WebView cache %s | "
                             + "received 5 s %s, 10 s %s, 20 s %s, 40 s %s | app downloads %s (%d saved, %d streamed, %d not 200), %d from disk | page finished %s",
                     new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date()),
-                    BuildConfig.VERSION_NAME, cacheEnabled ? "on" : "off", blockEnabled ? "on" : "off",
+                    BuildConfig.VERSION_NAME, cacheAtLaunch ? "on" : "off", blockAtLaunch ? "on" : "off",
+                    cacheEnabled != cacheAtLaunch || blockEnabled != blockAtLaunch ? " (a switch was changed during the run)" : "",
                     assetFilesAtLaunch, mb(webCacheAtLaunch),
                     mb(rxAt[0]), mb(rxAt[1]), mb(rxAt[2]), mb(rxAt[3]),
                     mb(net), store, stream, non200, hit,
@@ -642,7 +651,7 @@ final class Diagnostics {
         final Runnable[] refresh = new Runnable[1];
 
         Switch swCache = new Switch(act);
-        swCache.setText("Asset cache for gstatic.com");
+        swCache.setText("Asset cache for gstatic.com (experimental)");
         swCache.setChecked(cacheEnabled);
         swCache.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override
