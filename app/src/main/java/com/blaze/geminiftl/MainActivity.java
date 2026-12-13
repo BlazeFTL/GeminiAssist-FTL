@@ -81,7 +81,6 @@ public class MainActivity extends Activity {
     private String TAG ="geminiAssist";
     private String urlToLoad = "https://gemini.google.com/";
     private static final String THEME_JS_OBJECT = "geminiLiteTheme";
-    private AssetCache assetCache;
     private boolean focusPromptPending = false;  //opened as the digital assistant, focus the prompt once the page is ready
     private final android.os.Handler barHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable barSampler = this::sampleBars;
@@ -130,7 +129,8 @@ public class MainActivity extends Activity {
 
         //Create the WebView
         chatWebView = findViewById(R.id.chatWebView);
-        assetCache = new AssetCache(getApplicationContext());
+        Diagnostics.init(getApplicationContext());
+        TrackerBlocker.removeOldAssetCache(getApplicationContext());
         pageColor = savedBarColor();
         chatWebView.setBackgroundColor(pageColor);
         applySystemBars(pageColor, navFor(pageColor));
@@ -195,15 +195,22 @@ public class MainActivity extends Activity {
         });  //needed to share link
 
         chatWebView.setWebViewClient(new WebViewClient() {
-            //Static Gemini files come from the disk cache, analytics requests are dropped
+            //Analytics and ad requests are dropped, the rest is loaded and cached by the WebView
             @Override
             public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return assetCache.intercept(request);
+                return TrackerBlocker.intercept(request);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                Diagnostics.pageStarted(url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                Diagnostics.pageFinished(url);
                 scheduleBarSample();
                 if (focusPromptPending) {
                     focusPromptPending = false;
@@ -264,6 +271,21 @@ public class MainActivity extends Activity {
                     "(function(){var revoke=URL.revokeObjectURL;" +
                     "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();",
                     Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //Resource Timing keeps only 250 entries by default, the diagnostics report wants them all
+        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(chatWebView,
+                    "try{performance.setResourceTimingBufferSize(5000);}catch(e){}",
+                    Collections.singleton(GEMINI_ORIGIN));
+        }
+
+        //Diagnostics button next to the element blocker button opens the report
+        if (Diagnostics.ENABLED && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(chatWebView, Diagnostics.JS_OBJECT, Collections.singleton(GEMINI_ORIGIN),
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                        if (isMainFrame) runOnUiThread(() -> Diagnostics.show(this, chatWebView));
+                    });
         }
 
         //Element blocker button next to the profile icon

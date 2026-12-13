@@ -112,6 +112,7 @@
     plus: ['M12 6v12', 'M6 12h12'],
     chev: ['M9 6l6 6-6 6'],
     eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+    tune: ['M4 7h10', 'M18 7h2', 'M16 5v4', 'M4 17h2', 'M10 17h10', 'M8 15v4'],
     eyeoff: ['M3 3l18 18', 'M10.6 6.1A9.9 9.9 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.8', 'M6.6 6.7A16.6 16.6 0 0 0 2 12s3.6 6 10 6a9.7 9.7 0 0 0 4-.9', 'M9.9 9.9a3 3 0 0 0 4.2 4.2']
   };
 
@@ -298,7 +299,7 @@
     }
   }
 
-  var host, shadow, hdr, backdrop, sheet, countEl, listEl, clearBtn, bar, field, stat, scope, scopeNum, scopeMinus, scopePlus, treeBtn, metaEl, toks, blockBtn, prevBtn, upBtn, downBtn, pill, toastEl;
+  var host, shadow, hdr, diagBtn, backdrop, sheet, countEl, listEl, clearBtn, bar, field, stat, scope, scopeNum, scopeMinus, scopePlus, treeBtn, metaEl, toks, blockBtn, prevBtn, upBtn, downBtn, pill, toastEl;
   var hls = [];
   var dragging = false;
   var near;
@@ -961,6 +962,16 @@
     });
   }
 
+  // The diagnostics button sits left of the shield. It exists only when the app gave the page its bridge.
+  function hasDiag() {
+    return !!(window.ftlDiag && window.ftlDiag.postMessage);
+  }
+
+  function hideHdr() {
+    hdr.style.display = 'none';
+    diagBtn.style.display = 'none';
+  }
+
   function place(b) {
     var size = Math.round(Math.min(b.h, 48));
     hdr.style.display = 'flex';
@@ -969,6 +980,16 @@
     hdr.style.right = 'auto';
     hdr.style.left = Math.round(b.l + b.w - size) + 'px';
     hdr.style.top = Math.round(b.t + (b.h - size) / 2) + 'px';
+    if (hasDiag()) {
+      diagBtn.style.display = 'flex';
+      diagBtn.style.width = size + 'px';
+      diagBtn.style.height = size + 'px';
+      diagBtn.style.right = 'auto';
+      diagBtn.style.left = Math.round(b.l + b.w - size - (size + 8)) + 'px';
+      diagBtn.style.top = hdr.style.top;
+    } else {
+      diagBtn.style.display = 'none';
+    }
   }
 
   function floating() {
@@ -979,6 +1000,16 @@
     hdr.style.left = 'auto';
     hdr.style.right = '8px';
     hdr.style.top = '8px';
+    if (hasDiag()) {
+      diagBtn.style.display = 'flex';
+      diagBtn.style.width = '40px';
+      diagBtn.style.height = '40px';
+      diagBtn.style.left = 'auto';
+      diagBtn.style.right = '56px';
+      diagBtn.style.top = '8px';
+    } else {
+      diagBtn.style.display = 'none';
+    }
   }
 
   function sync() {
@@ -1008,7 +1039,7 @@
     if (!a) {
       var raw = document.querySelector('a[href*="/SignOutOptions"],.signed-out-buttons');
       if ((raw && hitByBlock(raw)) || (!st.found && Date.now() - st.t0 > 6000)) floating();
-      else hdr.style.display = 'none';
+      else hideHdr();
       return;
     }
     st.found = true;
@@ -1018,7 +1049,7 @@
       clearShift();
       if (hitByBlock(a)) floating();
       else {
-        hdr.style.display = 'none';
+        hideHdr();
         st.avatar = null;
       }
       return;
@@ -1033,7 +1064,7 @@
     }
     if (!st.dx) {
       var size = Math.round(Math.min(b.h, 48));
-      pushLeft([a].concat(findNeighbors(a, r)), size + 8);
+      pushLeft([a].concat(findNeighbors(a, r)), (size + 8) * (hasDiag() ? 2 : 1));
       st.base = b;
     }
     place(b);
@@ -1056,6 +1087,15 @@
     hdr.addEventListener('click', function () {
       stopPick();
       openSheet();
+    });
+
+    diagBtn = btn('hdr', 'tune', 'Diagnostics');
+    diagBtn.addEventListener('click', function () {
+      try {
+        window.ftlDiag.postMessage('open');
+      } catch (e) {
+        toast('Diagnostics not available');
+      }
     });
 
     backdrop = mk('div', 'backdrop');
@@ -1226,7 +1266,7 @@
     ['keydown', 'keyup', 'keypress'].forEach(function (t) {
       shadow.addEventListener(t, function (e) { e.stopPropagation(); });
     });
-    [hdr, backdrop, sheet, bar, pill, toastEl].forEach(function (e) { shadow.appendChild(e); });
+    [hdr, diagBtn, backdrop, sheet, bar, pill, toastEl].forEach(function (e) { shadow.appendChild(e); });
     document.documentElement.appendChild(host);
     bindPickEvents();
     setInterval(sync, 350);
