@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       diagnostics:
-        description: Add the diagnostics button (request log, cache switches). For testing only, the file name ends in -diagnostics
+        description: Add the diagnostics button (data report, request log, blocker switch). For testing only, the file name ends in -diagnostics
         type: boolean
         default: false
 

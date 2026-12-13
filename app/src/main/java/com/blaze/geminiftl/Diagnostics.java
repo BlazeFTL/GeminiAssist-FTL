@@ -56,10 +56,10 @@ import java.util.TreeMap;
 
 /**
  * Finds out where load time and data go. Every request the WebView makes passes through
- * AssetCache.intercept(), which reports here what it did with it. The tune button next to the
- * element blocker button opens a report with totals, a per host table, the biggest downloads, the
- * problems and the log, and switches to turn the asset cache and the tracker blocking on or off for
- * A/B tests. Nothing leaves the phone unless the report is copied or shared.
+ * TrackerBlocker.intercept(), which reports here whether it was blocked. The tune button next to the
+ * element blocker button opens a report with data totals, page timings, a per host table and the log,
+ * and a switch to turn the tracker blocking on or off for A/B tests. Nothing leaves the phone unless
+ * the report is copied or shared.
  */
 final class Diagnostics {
     /** Set by the workflow's Diagnostics box (-Pdiagnostics=true). Without it nothing here runs and no button shows. */
@@ -67,22 +67,13 @@ final class Diagnostics {
     static final String JS_OBJECT = "ftlDiag";
 
     static final String BLOCK = "BLOCK";    //tracker host dropped
-    static final String HIT = "HIT";        //served from the asset cache, no network
-    static final String STORE = "STORE";    //downloaded by the app and saved
-    static final String STREAM = "STREAM";  //downloaded by the app, not saved
-    static final String NON200 = "NON200";  //app asked, answer was not 200, WebView asks again
-    static final String TOOBIG = "TOOBIG";  //app downloaded it, dropped it, WebView asks again
-    static final String ERR = "ERR";
     static final String PASS = "PASS";      //WebView loads it itself
-    static final String RANGE = "RANGE";    //Range request, WebView loads it itself
-    static final String OFF = "OFF";        //gstatic file while the asset cache is switched off
 
     private static final String TAG = "FtlDiag";
     private static final String PREFS = "ftl_diag";
     private static final String HISTORY_FILE = "ftl-diag-history.txt";
     private static final int MAX_EVENTS = 5000;
     private static final int LOG_LINES = 500;
-    private static final int TOP = 20;
     private static final int HISTORY_MAX = 30;
     private static final int[] SAMPLE_S = {5, 10, 20, 40, 60};
     private static final int HISTORY_SAMPLE = 3;  //the 40 s mark, the window the emulator test uses
@@ -101,15 +92,11 @@ final class Diagnostics {
             + "o.count=r.length;o.hosts=h;o.big=big.slice(0,15);o.url=location.host+location.pathname.slice(0,40);"
             + "return JSON.stringify(o);}catch(x){return JSON.stringify({err:String(x)});}})()";
 
-    //Off by default: measured against the WebView's own cache it downloaded more and loaded slower
-    static volatile boolean cacheEnabled = false;
     static volatile boolean blockEnabled = true;
 
     private static final Object LOCK = new Object();
     private static final ArrayDeque<Event> events = new ArrayDeque<>();
     private static final TreeMap<String, HostStat> hosts = new TreeMap<>();
-    private static final TreeMap<String, Integer> reasons = new TreeMap<>();
-    private static final ArrayList<Event> top = new ArrayList<>();
     private static final ArrayList<String> pages = new ArrayList<>();
     private static final long[] rxAt = new long[SAMPLE_S.length];
     private static final long[] txAt = new long[SAMPLE_S.length];
@@ -118,23 +105,18 @@ final class Diagnostics {
     private static long launchElapsed;
     private static long resetElapsed;
     private static long rx0, tx0, rxReset, txReset;
-    private static volatile long assetFilesAtLaunch = -1;
     private static volatile long webCacheAtLaunch = -1;
     private static long firstFinishMs = -1;
-    private static boolean cacheAtLaunch, blockAtLaunch;
+    private static boolean blockAtLaunch;
     private static Dialog current;
 
     private static final class Event {
         long t;
-        String kind, method, host, path, dest, note;
-        boolean main;
-        int status;
-        long bytes, ms;
+        String kind, method, host, path, dest;
     }
 
     private static final class HostStat {
-        int n, hit, store, stream, non200, toobig, err, block, pass;
-        long hitBytes, netBytes;
+        int n, block;
     }
 
     private Diagnostics() {}
@@ -144,11 +126,8 @@ final class Diagnostics {
         started = true;
         final Context app = context.getApplicationContext();
         SharedPreferences p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        cacheEnabled = p.getBoolean("assetcache", false);
         blockEnabled = p.getBoolean("block", true);
-        cacheAtLaunch = cacheEnabled;
         blockAtLaunch = blockEnabled;
-        assetFilesAtLaunch = countBodies(new File(app.getCacheDir(), "asset-cache"));
         launchElapsed = SystemClock.elapsedRealtime();
         resetElapsed = launchElapsed;
         int uid = Process.myUid();
@@ -176,95 +155,41 @@ final class Diagnostics {
 
     // ---- switches
 
-    private static void setSwitch(Context c, String key, boolean value) {
-        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean("cache".equals(key) ? "assetcache" : "block", value).apply();
-        if ("cache".equals(key)) cacheEnabled = value;
-        else blockEnabled = value;
+    private static void setBlock(Context c, boolean value) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("block", value).apply();
+        blockEnabled = value;
     }
 
     // ---- recording
 
-    static void log(String kind, WebResourceRequest r, int status, long bytes, long ms, String note) {
+    static void log(String kind, WebResourceRequest r) {
         if (!started) return;
         Uri u = r.getUrl();
-        String host = u.getHost() == null ? "?" : u.getHost();
-        String dest = null;
+        Event e = new Event();
+        e.t = SystemClock.elapsedRealtime() - launchElapsed;
+        e.kind = kind;
+        e.method = r.getMethod();
+        e.host = u.getHost() == null ? "?" : u.getHost();
+        e.path = shortPath(e.host, u);
         Map<String, String> headers = r.getRequestHeaders();
         if (headers != null) {
-            for (Map.Entry<String, String> e : headers.entrySet()) {
-                if ("sec-fetch-dest".equalsIgnoreCase(e.getKey())) {
-                    dest = e.getValue();
+            for (Map.Entry<String, String> h : headers.entrySet()) {
+                if ("sec-fetch-dest".equalsIgnoreCase(h.getKey())) {
+                    e.dest = h.getValue();
                     break;
                 }
             }
         }
-        record(kind, r.getMethod(), r.isForMainFrame(), host, shortPath(host, u), dest, status, bytes, ms, note);
-    }
-
-    private static void record(String kind, String method, boolean main, String host, String path, String dest,
-                               int status, long bytes, long ms, String note) {
-        if (!started) return;
-        Event e = new Event();
-        e.t = SystemClock.elapsedRealtime() - ms - launchElapsed;
-        e.kind = kind;
-        e.method = method;
-        e.main = main;
-        e.host = host;
-        e.path = path;
-        e.dest = dest;
-        e.status = status;
-        e.bytes = bytes;
-        e.ms = ms;
-        e.note = note;
         synchronized (LOCK) {
             events.addLast(e);
             while (events.size() > MAX_EVENTS) events.removeFirst();
-            HostStat s = hosts.get(host);
+            HostStat s = hosts.get(e.host);
             if (s == null) {
                 s = new HostStat();
-                hosts.put(host, s);
+                hosts.put(e.host, s);
             }
             s.n++;
-            boolean download = false;
-            if (HIT.equals(kind)) {
-                s.hit++;
-                s.hitBytes += bytes;
-            } else if (STORE.equals(kind)) {
-                s.store++;
-                s.netBytes += bytes;
-                download = true;
-            } else if (STREAM.equals(kind)) {
-                s.stream++;
-                s.netBytes += bytes;
-                download = true;
-                if (note != null) {
-                    Integer n = reasons.get(note);
-                    reasons.put(note, n == null ? 1 : n + 1);
-                }
-            } else if (TOOBIG.equals(kind)) {
-                s.toobig++;
-                s.netBytes += bytes;
-                download = true;
-            } else if (NON200.equals(kind)) {
-                s.non200++;
-            } else if (ERR.equals(kind)) {
-                s.err++;
-            } else if (BLOCK.equals(kind)) {
-                s.block++;
-            } else {
-                s.pass++;
-            }
-            if (download && bytes > 0) {
-                top.add(e);
-                java.util.Collections.sort(top, new java.util.Comparator<Event>() {
-                    @Override
-                    public int compare(Event a, Event b) {
-                        return Long.compare(b.bytes, a.bytes);
-                    }
-                });
-                while (top.size() > TOP) top.remove(top.size() - 1);
-            }
+            if (BLOCK.equals(kind)) s.block++;
         }
     }
 
@@ -300,8 +225,6 @@ final class Diagnostics {
         synchronized (LOCK) {
             events.clear();
             hosts.clear();
-            reasons.clear();
-            top.clear();
             pages.clear();
             resetElapsed = SystemClock.elapsedRealtime();
             int uid = Process.myUid();
@@ -333,25 +256,13 @@ final class Diagnostics {
 
     private static void writeHistory(Context app) {
         try {
-            long hit = 0, store = 0, stream = 0, non200 = 0, net = 0;
-            synchronized (LOCK) {
-                for (HostStat s : hosts.values()) {
-                    hit += s.hit;
-                    store += s.store;
-                    stream += s.stream;
-                    non200 += s.non200;
-                    net += s.netBytes;
-                }
-            }
             String line = String.format(Locale.US,
-                    "%s | v%s | cache %s, block %s%s | at start: %d cached files, WebView cache %s | "
-                            + "received 5 s %s, 10 s %s, 20 s %s, 40 s %s | app downloads %s (%d saved, %d streamed, %d not 200), %d from disk | page finished %s",
+                    "%s | v%s | block %s%s | at start: WebView cache %s | received 5 s %s, 10 s %s, 20 s %s, 40 s %s | page finished %s",
                     new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date()),
-                    BuildConfig.VERSION_NAME, cacheAtLaunch ? "on" : "off", blockAtLaunch ? "on" : "off",
-                    cacheEnabled != cacheAtLaunch || blockEnabled != blockAtLaunch ? " (a switch was changed during the run)" : "",
-                    assetFilesAtLaunch, mb(webCacheAtLaunch),
+                    BuildConfig.VERSION_NAME, blockAtLaunch ? "on" : "off",
+                    blockEnabled != blockAtLaunch ? " (changed during the run)" : "",
+                    mb(webCacheAtLaunch),
                     mb(rxAt[0]), mb(rxAt[1]), mb(rxAt[2]), mb(rxAt[3]),
-                    mb(net), store, stream, non200, hit,
                     firstFinishMs < 0 ? "n/a" : firstFinishMs + " ms");
             File f = new File(app.getFilesDir(), HISTORY_FILE);
             List<String> lines = readLines(f);
@@ -386,7 +297,7 @@ final class Diagnostics {
 
     // ---- report
 
-    private static String build(Context ctx, AssetCache cache, String pageText) {
+    private static String build(Context ctx, String pageText) {
         StringBuilder b = new StringBuilder(32768);
         long now = SystemClock.elapsedRealtime();
         int uid = Process.myUid();
@@ -402,11 +313,9 @@ final class Diagnostics {
         b.append("WebView ").append(webViewVersion()).append('\n');
         b.append("time ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()))
                 .append(", process age ").append(secs(now - launchElapsed)).append('\n');
-        b.append("switches: asset cache ").append(cacheEnabled ? "ON" : "OFF")
-                .append(", tracker blocking ").append(blockEnabled ? "ON" : "OFF").append("\n\n");
+        b.append("switches: tracker blocking ").append(blockEnabled ? "ON" : "OFF").append("\n\n");
 
         //File work first, so the request threads never wait for it on the lock
-        long[] ac = cache == null ? new long[]{0, 0} : cache.stats();
         long webNow = dirSize(new File(ctx.getCacheDir(), "WebView"));
         File web = new File(ctx.getCacheDir(), "WebView/Default");
         if (!web.isDirectory()) web = new File(ctx.getCacheDir(), "WebView");
@@ -420,21 +329,7 @@ final class Diagnostics {
             }
         }
 
-        long hit = 0, store = 0, stream = 0, non200 = 0, toobig = 0, err = 0, block = 0, pass = 0, hitBytes = 0, netBytes = 0;
         synchronized (LOCK) {
-            for (HostStat s : hosts.values()) {
-                hit += s.hit;
-                store += s.store;
-                stream += s.stream;
-                non200 += s.non200;
-                toobig += s.toobig;
-                err += s.err;
-                block += s.block;
-                pass += s.pass;
-                hitBytes += s.hitBytes;
-                netBytes += s.netBytes;
-            }
-
             b.append("== Data ==\n");
             if (traffic) {
                 b.append("this app, since launch: received ").append(mb(rx - rx0)).append(", sent ").append(mb(tx - tx0)).append('\n');
@@ -448,41 +343,19 @@ final class Diagnostics {
                     b.append("since log reset (").append(secs(now - resetElapsed)).append(" ago): received ")
                             .append(mb(rx - rxReset)).append(", sent ").append(mb(tx - txReset)).append('\n');
                 }
-                long base = resetElapsed != launchElapsed ? rx - rxReset : rx - rx0;
-                b.append("downloaded by the app's own code (asset cache): ").append(mb(netBytes)).append(" after decompression\n");
-                b.append("so the WebView itself loaded at least ").append(mb(Math.max(0, base - netBytes))).append('\n');
             } else {
                 b.append("traffic counters are not supported on this device\n");
-            }
-            b.append("the first line counts everything, the asset cache line counts only what AssetCache downloaded\n\n");
-
-            b.append("== What AssetCache did ==\n");
-            b.append(String.format(Locale.US, "HIT     %5d   served from disk, %s saved from the network\n", hit, mb(hitBytes)));
-            b.append(String.format(Locale.US, "STORE   %5d   downloaded and saved\n", store));
-            b.append(String.format(Locale.US, "STREAM  %5d   downloaded, not saved (reasons below)\n", stream));
-            b.append(String.format(Locale.US, "NON200  %5d   answer was not 200, WebView then asks again\n", non200));
-            b.append(String.format(Locale.US, "TOOBIG  %5d   downloaded then dropped, WebView then asks again\n", toobig));
-            b.append(String.format(Locale.US, "ERR     %5d   failed, WebView then asks again\n", err));
-            b.append(String.format(Locale.US, "BLOCK   %5d   tracker requests dropped\n", block));
-            b.append(String.format(Locale.US, "PASS    %5d   not touched, WebView loads them (other hosts, Range, switch off)\n", pass));
-            if (!reasons.isEmpty()) {
-                b.append("not saved because:\n");
-                for (Map.Entry<String, Integer> e : reasons.entrySet()) {
-                    b.append("  ").append(e.getValue()).append("x  ").append(e.getKey()).append('\n');
-                }
             }
             b.append('\n');
 
             b.append("== Caches ==\n");
-            b.append("asset cache now: ").append(ac[0]).append(" files, ").append(mb(ac[1]))
-                    .append("  (at launch: ").append(assetFilesAtLaunch).append(" files)\n");
             b.append("WebView cache now: ").append(mb(webNow))
                     .append("  (at launch: ").append(mb(webCacheAtLaunch)).append(")\n");
             b.append(webParts);
             b.append('\n');
 
             b.append("== By host ==\n");
-            b.append("host                              reqs   hit store strm  !200  pass  block  disk MB  net MB\n");
+            b.append("host                              reqs  pass block\n");
             List<Map.Entry<String, HostStat>> rows = new ArrayList<>(hosts.entrySet());
             java.util.Collections.sort(rows, new java.util.Comparator<Map.Entry<String, HostStat>>() {
                 @Override
@@ -492,31 +365,9 @@ final class Diagnostics {
             });
             for (Map.Entry<String, HostStat> e : rows) {
                 HostStat s = e.getValue();
-                b.append(String.format(Locale.US, "%-32s %5d %5d %5d %4d %5d %5d %6d %8.2f %7.2f\n",
-                        cut(e.getKey(), 32), s.n, s.hit, s.store, s.stream, s.non200 + s.toobig + s.err, s.pass, s.block,
-                        s.hitBytes / 1048576.0, s.netBytes / 1048576.0));
+                b.append(String.format(Locale.US, "%-32s %5d %5d %5d\n", cut(e.getKey(), 32), s.n, s.n - s.block, s.block));
             }
             b.append('\n');
-
-            b.append("== Biggest downloads by the app ==\n");
-            if (top.isEmpty()) b.append("none\n");
-            for (Event e : top) {
-                b.append(String.format(Locale.US, "%8s  %-6s %5d ms  %s%s\n", mb(e.bytes), e.kind, e.ms, e.host, e.path));
-            }
-            b.append('\n');
-
-            b.append("== Problems (not 200, too big, errors) ==\n");
-            int shown = 0;
-            Iterator<Event> it = events.descendingIterator();
-            StringBuilder prob = new StringBuilder();
-            while (it.hasNext() && shown < 40) {
-                Event e = it.next();
-                if (NON200.equals(e.kind) || TOOBIG.equals(e.kind) || ERR.equals(e.kind)) {
-                    prob.append(line(e)).append('\n');
-                    shown++;
-                }
-            }
-            b.append(shown == 0 ? "none\n" : prob.toString()).append('\n');
 
             b.append("== Page loads ==\n");
             if (pages.isEmpty()) b.append("none recorded\n");
@@ -536,7 +387,7 @@ final class Diagnostics {
             int total = events.size();
             int skip = Math.max(0, total - LOG_LINES);
             b.append("== Log, last ").append(total - skip).append(" of ").append(total).append(" kept requests ==\n");
-            b.append("time        kind   status      size    ms  address [type] note\n");
+            b.append("time        kind   method  address [type]\n");
             int i = 0;
             for (Event e : events) {
                 if (i++ < skip) continue;
@@ -547,11 +398,9 @@ final class Diagnostics {
     }
 
     private static String line(Event e) {
-        return String.format(Locale.US, "%+9.3fs  %-6s %3s %9s %5d  %s%s%s%s",
-                e.t / 1000.0, e.kind, e.status == 0 ? "-" : String.valueOf(e.status),
-                e.bytes > 0 ? kb(e.bytes) : "-", e.ms, e.host, e.path,
-                e.dest == null || e.dest.isEmpty() ? "" : " [" + e.dest + "]",
-                e.note == null || e.note.isEmpty() ? "" : "  " + e.note);
+        return String.format(Locale.US, "%+9.3fs  %-6s %-6s  %s%s%s",
+                e.t / 1000.0, e.kind, e.method, e.host, e.path,
+                e.dest == null || e.dest.isEmpty() ? "" : " [" + e.dest + "]");
     }
 
     private static String parsePage(String raw) {
@@ -606,7 +455,7 @@ final class Diagnostics {
 
     // ---- dialog
 
-    static void show(final Activity act, final WebView wv, final AssetCache cache) {
+    static void show(final Activity act, final WebView wv) {
         if (current != null) {
             try {
                 current.dismiss();
@@ -650,31 +499,20 @@ final class Diagnostics {
         final String[] last = {""};
         final Runnable[] refresh = new Runnable[1];
 
-        Switch swCache = new Switch(act);
-        swCache.setText("Asset cache for gstatic.com (experimental)");
-        swCache.setChecked(cacheEnabled);
-        swCache.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
-                setSwitch(act, "cache", on);
-            }
-        });
         Switch swBlock = new Switch(act);
         swBlock.setText("Block tracker hosts");
         swBlock.setChecked(blockEnabled);
         swBlock.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(android.widget.CompoundButton b, boolean on) {
-                setSwitch(act, "block", on);
+                setBlock(act, on);
             }
         });
-        swCache.setPadding(0, p / 2, 0, p / 2);
         swBlock.setPadding(0, p / 2, 0, p / 2);
-        root.addView(swCache);
         root.addView(swBlock);
 
         TextView hint = new TextView(act);
-        hint.setText("Switches apply to new requests. For a clean test, change a switch, tap Clear caches and close, "
+        hint.setText("The switch applies to new requests. For a clean test, tap Clear caches and close, "
                 + "open the app again, wait 40 s and read the History section.");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setTextColor(0xFF6B7280);
@@ -716,7 +554,6 @@ final class Diagnostics {
         row2.addView(button(act, "Clear caches and close", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (cache != null) cache.clear();
                 wv.clearCache(true);
                 Toast.makeText(act, "Caches cleared, closing", Toast.LENGTH_SHORT).show();
                 new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -752,7 +589,7 @@ final class Diagnostics {
                         new Thread(new Runnable() {
                             @Override
                             public void run() {
-                                final String text = build(act, cache, page);
+                                final String text = build(act, page);
                                 act.runOnUiThread(new Runnable() {
                                     @Override
                                     public void run() {
@@ -839,11 +676,6 @@ final class Diagnostics {
         return String.format(Locale.US, "%.2f MB", bytes / 1048576.0);
     }
 
-    private static String kb(long bytes) {
-        if (bytes >= 1048576) return mb(bytes);
-        return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
-    }
-
     private static String secs(long ms) {
         return String.format(Locale.US, "%.1f s", ms / 1000.0);
     }
@@ -866,13 +698,5 @@ final class Diagnostics {
             if (s > 0) total += s;
         }
         return total;
-    }
-
-    private static long countBodies(File dir) {
-        File[] files = dir.listFiles();
-        if (files == null) return 0;
-        long n = 0;
-        for (File f : files) if (f.getName().endsWith(".body")) n++;
-        return n;
     }
 }

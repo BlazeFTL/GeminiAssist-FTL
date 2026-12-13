@@ -37,9 +37,7 @@ It is based on [geminiAssist](https://github.com/AcideFluorhydrique/geminiAssist
 
 **Default assistant.** Gemini-Lite shows up in your phone's list of assistant apps. Long-press home (or use your phone's assistant gesture) and start typing.
 
-<img src="docs/images/feature-data.png" alt="Analytics and ad trackers are blocked." width="100%">
-
-**Lighter on data.** Analytics and ad requests are dropped. Gemini's own files are cached by the WebView, which in testing used less data and loaded faster than a custom cache.
+**Lighter on data.** Analytics and ad requests are dropped.
 
 <img src="docs/images/feature-blocker.png" alt="Element Blocker sheet with a Select element to block button." width="100%">
 
@@ -94,7 +92,7 @@ Both need a recent WebView. Update **Android System WebView** (and Chrome) in th
 <summary><b>How do I sign out or clear everything?</b></summary>
 <br>
 
-Open **Settings > Apps > Gemini-Lite > Storage** and clear storage. This signs you out and empties the file cache.
+Open **Settings > Apps > Gemini-Lite > Storage** and clear storage. This signs you out and empties the cache.
 
 </details>
 
@@ -118,15 +116,15 @@ Gemini-Lite started as a patched copy of [geminiAssist](https://github.com/Acide
 - **Digital assistant:** `MainActivity` handles `android.intent.action.ASSIST`. When opened that way, the prompt box is focused.
 - **Back:** closes an open sidebar, menu or dialog first, then goes back in history, then leaves the app.
 - **Downloads:** `assets/download_capture.js` runs in every frame of the Gemini page, including frames on other origins. It takes over `<a download>` links with `blob:` or `data:` addresses, reads the file inside the frame that made it, and posts it to the app. The app strips MIME parameters, saves to Downloads, retries without a MIME type if MediaStore refuses, and decodes `data:` links that `DownloadManager` cannot fetch. Messages are accepted only while the page is `gemini.google.com`. A failed download shows its reason in the toast.
-- **Tracker blocker:** `AssetCache.java` drops requests to Google Tag Manager, Google Analytics and ad domains. The page, API calls and all other hosts are untouched. It also holds an optional disk cache for `*.gstatic.com` (`cache/asset-cache`, 256 MB), **off by default**. In measurements it downloaded more than the WebView's own cache (lazy-loaded script addresses changed between launches, so most files were fetched again) and made the page finish later. It can be switched on in Diagnostics for tests.
-- **Diagnostics (optional build):** run the Build APK workflow with the **Diagnostics** box ticked and a tune button appears left of the element blocker shield. The file name ends in `-diagnostics`. Normal builds have no button and log nothing. The button opens a report with the data received since launch, what `AssetCache` did with every request (`HIT`, `STORE`, `STREAM`, `NON200`, `BLOCK`, `PASS`, `OFF`), a table per host, the biggest downloads, page load times, cache sizes and a log. Two switches turn the asset cache (off by default) and the tracker blocking on or off for A/B tests. **Clear caches and close** gives a clean start, and 40 s after each start one summary line is saved to the History section. The report can be copied or shared as a text file. Query strings are removed from every address in it.
+- **Tracker blocker:** `TrackerBlocker.java` drops requests to Google Tag Manager, Google Analytics and ad domains. Everything else is loaded and cached by the WebView. A custom disk cache for `*.gstatic.com` was tried and removed: it used more data and made the page finish later.
+- **Diagnostics (optional build):** run the Build APK workflow with the **Diagnostics** box ticked and a tune button appears left of the element blocker shield. The file name ends in `-diagnostics`. Normal builds have no button and log nothing. The button opens a report with the data received since launch, page load times, cache sizes, a table per host and a request log. A switch turns the tracker blocking on or off for A/B tests. **Clear caches and close** gives a clean start, and 40 s after each start one summary line is saved to the History section. The report can be copied or shared as a text file. Query strings are removed from every address in it.
 
 ### Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `app/src/main/java/.../MainActivity.java` | The app: WebView, file picker, camera, downloads, system bars. |
-| `app/src/main/java/.../AssetCache.java` | Tracker blocker and the optional, default-off `gstatic.com` cache. |
+| `app/src/main/java/.../TrackerBlocker.java` | Drops analytics and ad requests. |
 | `app/src/main/java/.../Diagnostics.java` | Request log, counters, report and dialog. Only active in diagnostics builds. |
 | `app/src/main/assets/` | Scripts injected into the page: `element_blocker.js`, `download_capture.js`, `theme_sync.js`. |
 | `app/build.gradle` | Version and signing. |
