@@ -112,8 +112,78 @@ public class MainActivity extends Activity {
     private android.webkit.PermissionRequest pendingPermissionRequest;  //waits for the RECORD_AUDIO runtime permission
     private String[] pendingBlobDownload;  //url, filename, mimetype waiting for the storage permission
 
+    private String lastUrl;
+    private android.widget.ImageView cover;  //last frame, shown while a killed app loads again
+    private static final String SNAPSHOT = "last_frame.jpg";
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString("url", lastUrl);
+        if (chatWebView != null) chatWebView.saveState(outState);
+    }
+
+    private void saveCover() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || chatWebView == null || cover != null
+                || chatWebView.getWidth() < 1 || chatWebView.getHeight() < 1) return;
+        int[] loc = new int[2];
+        chatWebView.getLocationInWindow(loc);
+        Rect area = new Rect(loc[0], loc[1], loc[0] + chatWebView.getWidth(), loc[1] + chatWebView.getHeight());
+        android.graphics.Bitmap frame = android.graphics.Bitmap.createBitmap(area.width(), area.height(),
+                android.graphics.Bitmap.Config.ARGB_8888);
+        File file = new File(getCacheDir(), SNAPSHOT);
+        file.delete();  //never show an older screen
+        try {
+            android.view.PixelCopy.request(getWindow(), area, frame, result -> {
+                if (result != android.view.PixelCopy.SUCCESS) return;
+                new Thread(() -> {
+                    try (OutputStream out = new FileOutputStream(file)) {
+                        frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out);
+                    } catch (IOException e) {
+                        Log.w(TAG, "snapshot not saved", e);
+                    }
+                }).start();
+            }, barHandler);
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "snapshot not taken", e);
+        }
+    }
+
+    private void showCover() {
+        android.graphics.Bitmap frame = android.graphics.BitmapFactory.decodeFile(
+                new File(getCacheDir(), SNAPSHOT).getPath());
+        if (frame == null) return;
+        cover = new android.widget.ImageView(this);
+        cover.setScaleType(android.widget.ImageView.ScaleType.FIT_START);
+        cover.setBackgroundColor(pageColor);
+        cover.setImageBitmap(frame);
+        cover.setClickable(true);
+        ((android.view.ViewGroup) chatWebView.getParent()).addView(cover, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        barHandler.postDelayed(this::awaitPage, 250);
+        barHandler.postDelayed(this::hideCover, 8000);  //offline, sign-in page, or Gemini changed its markup
+    }
+
+    private void awaitPage() {
+        if (cover == null || chatWebView == null) return;
+        chatWebView.evaluateJavascript("!!document.querySelector('rich-textarea .ql-editor')"
+                + "&&(!/\\/app\\/./.test(location.pathname)||!!document.querySelector('message-content'))", ready -> {
+            if ("true".equals(ready)) barHandler.postDelayed(this::hideCover, 200);
+            else barHandler.postDelayed(this::awaitPage, 250);
+        });
+    }
+
+    private void hideCover() {
+        if (cover == null) return;
+        View old = cover;
+        cover = null;
+        old.animate().alpha(0f).setDuration(150)
+                .withEndAction(() -> ((android.view.ViewGroup) old.getParent()).removeView(old));
+    }
+
     @Override
     protected void onPause() {
+        saveCover();
         if (chatCookieManager!=null) chatCookieManager.flush();
         super.onPause();
     }
@@ -199,6 +269,22 @@ public class MainActivity extends Activity {
             @Override
             public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return TrackerBlocker.intercept(request);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                lastUrl = url;
+            }
+
+            //Android can kill the renderer in the background. Without this the whole app dies with it
+            @TargetApi(Build.VERSION_CODES.O)
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                ((android.view.ViewGroup) view.getParent()).removeView(view);
+                view.destroy();
+                chatWebView = null;
+                recreate();
+                return true;
             }
 
             @Override
@@ -329,7 +415,12 @@ public class MainActivity extends Activity {
 
         //Load ChatGPT
         focusPromptPending = isAssistIntent(getIntent());
-        chatWebView.loadUrl(urlToLoad);
+        //savedInstanceState is set when Android killed the app in the background: go back to the same chat
+        lastUrl = savedInstanceState == null ? urlToLoad : savedInstanceState.getString("url", urlToLoad);
+        if (savedInstanceState != null) showCover();
+        if (savedInstanceState == null || chatWebView.restoreState(savedInstanceState) == null) {
+            chatWebView.loadUrl(lastUrl);
+        }
     }
 
     @Override

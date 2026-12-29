@@ -18,7 +18,7 @@
         android:theme="@android:style/Theme.DeviceDefault">
         <activity
             android:name="com.blaze.geminiftl.MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
             android:launchMode="singleTask"
             android:exported="true">
             <intent-filter>
