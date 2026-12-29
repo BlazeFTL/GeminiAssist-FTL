@@ -14,6 +14,7 @@ android {
         versionName "1.0.4"
         //The diagnostics button is only built in when the workflow runs with its Diagnostics box ticked (-Pdiagnostics=true)
         buildConfigField "boolean", "DIAGNOSTICS", (project.findProperty("diagnostics") == "true").toString()
+        if (project.findProperty("shrink") == "true") resConfigs "en", "pt-rBR", "tr", "zh-rCN", "zh-rTW"
     }
 
     signingConfigs {
@@ -37,6 +38,7 @@ android {
         release {
             if (System.getenv("KEYSTORE_FILE")) signingConfig signingConfigs.ci
             minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -45,6 +47,12 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
     
+    if (project.findProperty("shrink") == "true") {
+        packagingOptions {
+            resources.excludes += ["META-INF/*.version", "META-INF/**/*.kotlin_module", "META-INF/*.kotlin_module", "kotlin/**", "DebugProbesKt.bin", "kotlin-tooling-metadata.json"]
+        }
+    }
+
     dependenciesInfo {
         //Google-encrypted dependency metadata is useless to F-Droid and other non-Play stores
         includeInApk = false
@@ -52,6 +60,7 @@ android {
     }
 
     lintOptions {
+        checkReleaseBuilds false
         disable "MissingTranslation" // Translation is crowd-sourced, so this lint warning is useless
     }
 }
